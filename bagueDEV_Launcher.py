@@ -17,6 +17,7 @@ import sys
 import threading
 import urllib.request
 import webbrowser
+from collections import deque
 from pathlib import Path
 
 # ── Konfiguration aus config.json ────────────────────────────
@@ -45,7 +46,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
@@ -76,6 +77,20 @@ def _cors_headers(handler):
         handler.send_header("Vary", "Origin")
 
 server_process = None
+# Server-Log: ein Reader-Thread leert stderr laufend (sonst blockiert llama-server,
+# sobald der Pipe-Puffer voll ist); /api/status liefert die neuen Zeilen aus.
+log_pending = deque(maxlen=200)
+
+
+def _drain_stderr(proc):
+    try:
+        for raw in iter(proc.stderr.readline, b""):
+            line = raw.decode(errors="replace").rstrip()
+            if line:
+                log_pending.append(line)
+    except Exception:
+        pass
+
 # Verzeichnisliste: Basis aus config.json (models_dir als String oder Liste),
 # UI-Zugaben (/api/dirs/add) gelten nur für die laufende Sitzung
 models_dirs = []
@@ -958,7 +973,7 @@ async function startServer() {
 }
 
 async function stopServer() {
-  await fetch('/api/stop', {method:'POST'});
+  await fetch('/api/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
   clearInterval(pollInterval);
   setStatus('stopped', 'Server gestoppt');
   addLog('Server gestoppt.');
@@ -974,11 +989,11 @@ function pollStatus() {
     try {
       const r = await fetch('/api/status');
       const d = await r.json();
+      if (d.log_line) addLog(d.log_line);
       if (d.running) {
         setStatus('running', 'Laeuft · Port ' + d.port + ' · ' + d.model);
-        if (d.log_line) addLog(d.log_line);
       } else {
-        setStatus('stopped', 'Server gestoppt');
+        setStatus('stopped', 'Server beendet – siehe Log');
         clearInterval(pollInterval);
         document.getElementById('btnStart').disabled = !(selectedModel || document.getElementById('routerMode').checked);
         document.getElementById('btnStop').disabled = true;
@@ -1846,19 +1861,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             seen.add(f.name)
                             mtp_models.append({"name": f.name, "path": str(f)})
             self.send_json(mtp_models)
+
+        elif path == "/api/dirs":
             self.send_json(models_dirs)
 
         elif path == "/api/status":
             global server_process
             running = server_process is not None and server_process.poll() is None
-            log_line = ""
-            if running and server_process.stderr:
-                try:
-                    import select
-                    if select.select([server_process.stderr], [], [], 0)[0]:
-                        log_line = server_process.stderr.readline().decode(errors="replace").strip()
-                except Exception:
-                    pass
+            lines = []
+            while log_pending and len(lines) < 50:
+                lines.append(log_pending.popleft())
+            log_line = "\n".join(lines)
             self.send_json({
                 "running": running,
                 "port": SERVER_PORT,
@@ -2066,10 +2079,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
             try:
+                log_pending.clear()
                 server_process = subprocess.Popen(
                     cmd, stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE, cwd=LLAMA_CPP_DIR,
                 )
+                threading.Thread(target=_drain_stderr, args=(server_process,), daemon=True).start()
                 self.send_json({"ok": True})
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)}, 500)

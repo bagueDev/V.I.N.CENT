@@ -1,5 +1,15 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.9.1] – 2026-11-29 (Launcher-Fixes)
+
+### Fixes
+- **Verzeichnisliste:** Der Endpoint `GET /api/dirs` fehlte, die Liste der Modell-Verzeichnisse im Launcher blieb leer. `/api/mtp-models` antwortete dafür doppelt.
+- **Stopp-Knopf:** Die Anfrage kam ohne JSON-Header und wurde vom Server mit 403 abgewiesen – llama-server lief weiter.
+- **Server-Log:** stderr wird jetzt von einem eigenen Thread laufend gelesen. Vorher kam pro Abfrage nur eine Zeile an, und llama-server konnte hängen bleiben, sobald der Puffer voll war.
+- Log-Zeilen werden auch angezeigt, wenn llama-server beim Start abstürzt.
+
+---
+
 ## [1.9.0] – 2026-11-27 (Projekt-RAG)
 
 ### Neu
