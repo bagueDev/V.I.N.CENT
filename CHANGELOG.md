@@ -1,12 +1,13 @@
 # Changelog – V.I.N.C.E.N.T.
 
-## [1.9.1] – 2026-11-29 (Launcher-Fixes)
+## [1.9.1] – 2026-12-03 (Launcher-Fixes)
 
-### Fixes
-- **Verzeichnisliste:** Der Endpoint `GET /api/dirs` fehlte, die Liste der Modell-Verzeichnisse im Launcher blieb leer. `/api/mtp-models` antwortete dafür doppelt.
-- **Stopp-Knopf:** Die Anfrage kam ohne JSON-Header und wurde vom Server mit 403 abgewiesen – llama-server lief weiter.
-- **Server-Log:** stderr wird jetzt von einem eigenen Thread laufend gelesen. Vorher kam pro Abfrage nur eine Zeile an, und llama-server konnte hängen bleiben, sobald der Puffer voll war.
-- Log-Zeilen werden auch angezeigt, wenn llama-server beim Start abstürzt.
+### Behoben
+- **`llama-server` blieb nach längerer Laufzeit stehen:** Der Launcher las das Log zu langsam aus, bis der Pipe-Puffer voll war. Ein eigener Thread liest es jetzt laufend.
+- **Liste der Modell-Verzeichnisse** blieb leer (Route `/api/dirs` fehlte). `/api/mtp-models` antwortete dafür doppelt.
+- **Stopp-Knopf:** Die Anfrage kam ohne JSON-Header und wurde mit 403 abgewiesen, `llama-server` lief weiter.
+- Fehlermeldungen von `llama-server` erscheinen auch dann im Log, wenn er sofort wieder beendet wird. Die Anzeige behält die letzten 500 Zeilen.
+- Stoppen, Neustart und Strg+C beenden `llama-server` nach 10 Sekunden hart, falls er nicht reagiert.
 
 ---
 

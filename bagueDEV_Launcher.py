@@ -77,19 +77,31 @@ def _cors_headers(handler):
         handler.send_header("Vary", "Origin")
 
 server_process = None
-# Server-Log: ein Reader-Thread leert stderr laufend (sonst blockiert llama-server,
-# sobald der Pipe-Puffer voll ist); /api/status liefert die neuen Zeilen aus.
-log_pending = deque(maxlen=200)
+# Neue Logzeilen des laufenden llama-server, /api/status holt sie ab
+server_log = deque(maxlen=200)
 
 
-def _drain_stderr(proc):
+def _drain_stderr(proc, lines):
+    """Liest stderr laufend leer, sonst bleibt llama-server stehen, sobald der Pipe-Puffer voll ist."""
     try:
-        for raw in iter(proc.stderr.readline, b""):
+        for raw in iter(lambda: proc.stderr.readline(65536), b""):
             line = raw.decode(errors="replace").rstrip()
             if line:
-                log_pending.append(line)
-    except Exception:
+                lines.append(line)
+    except (OSError, ValueError):
         pass
+
+
+def _stop_process(proc, timeout=10):
+    """Beendet llama-server, nach Ablauf der Wartezeit hart."""
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
 
 # Verzeichnisliste: Basis aus config.json (models_dir als String oder Liste),
 # UI-Zugaben (/api/dirs/add) gelten nur für die laufende Sitzung
@@ -1014,7 +1026,7 @@ function setStatus(state, text) {
 
 function addLog(line) {
   const log = document.getElementById('log');
-  log.textContent += '\n' + line;
+  log.textContent = (log.textContent + '\n' + line).split('\n').slice(-500).join('\n');
   log.scrollTop = log.scrollHeight;
 }
 
@@ -1868,15 +1880,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/status":
             global server_process
             running = server_process is not None and server_process.poll() is None
-            lines = []
-            while log_pending and len(lines) < 50:
-                lines.append(log_pending.popleft())
-            log_line = "\n".join(lines)
+            new_lines = []
+            while server_log:
+                new_lines.append(server_log.popleft())
             self.send_json({
                 "running": running,
                 "port": SERVER_PORT,
                 "model": "Router-Modus" if running and globals().get("_router_mode", False) else (Path(models_dirs[0]).name if running and models_dirs else ""),
-                "log_line": log_line,
+                "log_line": "\n".join(new_lines),
             })
 
         elif self.path == "/api/sensors":
@@ -1916,7 +1927,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
-        global server_process, SERVER_PORT, models_dirs
+        global server_process, server_log, SERVER_PORT, models_dirs
 
         if self.path.startswith("/api/"):
             if not _is_origin_allowed(self):
@@ -1935,9 +1946,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/start":
-            if server_process and server_process.poll() is None:
-                server_process.terminate()
-                server_process.wait()
+            _stop_process(server_process)
             SERVER_PORT = body.get("port", 8080)
             cache_type_k = body.get("cache_type_k", "q4_0")
             cache_type_v = body.get("cache_type_v", "q4_0")
@@ -2079,20 +2088,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
             try:
-                log_pending.clear()
                 server_process = subprocess.Popen(
                     cmd, stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE, cwd=LLAMA_CPP_DIR,
                 )
-                threading.Thread(target=_drain_stderr, args=(server_process,), daemon=True).start()
+                server_log = deque(maxlen=200)
+                threading.Thread(target=_drain_stderr, args=(server_process, server_log), daemon=True).start()
                 self.send_json({"ok": True})
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)}, 500)
 
         elif self.path == "/api/stop":
-            if server_process and server_process.poll() is None:
-                server_process.terminate()
-                server_process.wait()
+            _stop_process(server_process)
             globals()["_router_mode"] = False
             self.send_json({"ok": True})
 
@@ -2161,9 +2168,7 @@ def main():
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nBeende...")
-        global server_process
-        if server_process and server_process.poll() is None:
-            server_process.terminate()
+        _stop_process(server_process)
         httpd.server_close()
 
 
