@@ -579,6 +579,36 @@ def _is_expired_meta(meta: dict) -> bool:
     except:
         return False
 
+def _scrape_timeout(key: str, default: int) -> int:
+    """Zeitlimit in Sekunden aus config.json, sonst default."""
+    try:
+        with open(os.path.join(JARVIS_DIR, "config.json"), "r") as f:
+            return max(1, int(json.load(f).get(key, default)))
+    except Exception:
+        return default
+
+def _run_with_timeout(make_coro, seconds: float, grace: float = 10):
+    """Führt eine Coroutine in einem eigenen Thread aus und kehrt spätestens nach seconds + grace zurück.
+    Zuerst wird sie abgebrochen (der Browser schließt dabei); hängt auch das, wird der Thread zurückgelassen."""
+    import asyncio
+    import threading
+    outcome = {}
+    def worker():
+        try:
+            outcome["value"] = asyncio.run(asyncio.wait_for(make_coro(), seconds))
+        except BaseException as e:
+            outcome["error"] = e
+    started = time.monotonic()
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(seconds + grace)
+    error = outcome.get("error")
+    if thread.is_alive() or (isinstance(error, asyncio.TimeoutError) and time.monotonic() - started >= seconds):
+        raise TimeoutError(f"Zeitlimit von {seconds} s überschritten")
+    if error is not None:
+        raise error
+    return outcome["value"]
+
 @mcp.tool()
 def web_scrape(url: str) -> str:
     """Scrapes a website using crawl4ai and returns clean Markdown.
@@ -589,9 +619,7 @@ def web_scrape(url: str) -> str:
     if not _is_safe_url(url):
         return "❌ URL nicht erlaubt (ungültiges Schema oder interne/private Adresse)"
     try:
-        import asyncio
         from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig
-        from concurrent.futures import ThreadPoolExecutor
         
         async def scrape():
             browser_cfg = BrowserConfig()
@@ -604,14 +632,15 @@ def web_scrape(url: str) -> str:
                 else:
                     return f"❌ Scrape failed: {getattr(result, 'error_message', 'Unknown error')}"
         
-        with ThreadPoolExecutor() as executor:
-            loop = asyncio.new_event_loop()
-            raw = executor.submit(loop.run_until_complete, scrape()).result()
-            result = _wrap_untrusted("web_scrape:" + url, raw)
-            _record_tool_call("web_scrape", {"url": url}, True, result[:100])
-            return result
+        raw = _run_with_timeout(scrape, _scrape_timeout("scrape_timeout", 60))
+        result = _wrap_untrusted("web_scrape:" + url, raw)
+        _record_tool_call("web_scrape", {"url": url}, True, result[:100])
+        return result
     except ImportError:
         return "❌ crawl4ai nicht installiert. Bitte: pip install crawl4ai"
+    except TimeoutError as e:
+        _record_tool_call("web_scrape", {"url": url}, False, str(e))
+        return f"❌ Web Scrape abgebrochen: {e} (config.json: scrape_timeout)"
     except Exception as e:
         _record_tool_call("web_scrape", {"url": url}, False, str(e))
         return f"❌ Web Scrape Fehler: {str(e)}"
@@ -622,9 +651,7 @@ def deep_scrape(url: str, max_pages: int = 10, max_depth: int = 2) -> str:
     if not _is_safe_url(url):
         return "❌ URL nicht erlaubt (ungültiges Schema oder interne/private Adresse)"
     try:
-        import asyncio
         from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, BFSDeepCrawlStrategy
-        from concurrent.futures import ThreadPoolExecutor
         
         max_pages = min(max_pages, 50)
         max_depth = min(max_depth, 5)
@@ -661,12 +688,13 @@ def deep_scrape(url: str, max_pages: int = 10, max_depth: int = 2) -> str:
                 _record_tool_call("deep_scrape", {"url": url, "max_pages": max_pages, "max_depth": max_depth}, True, result_str[:100])
                 return result_str
         
-        with ThreadPoolExecutor() as executor:
-            loop = asyncio.new_event_loop()
-            raw = executor.submit(loop.run_until_complete, scrape()).result()
-            return _wrap_untrusted("deep_scrape:" + url, raw)
+        raw = _run_with_timeout(scrape, _scrape_timeout("deep_scrape_timeout", 300))
+        return _wrap_untrusted("deep_scrape:" + url, raw)
     except ImportError:
         return "❌ crawl4ai nicht installiert. Bitte: pip install crawl4ai"
+    except TimeoutError as e:
+        _record_tool_call("deep_scrape", {"url": url, "max_pages": max_pages, "max_depth": max_depth}, False, str(e))
+        return f"❌ Deep Scrape abgebrochen: {e}. Weniger Seiten oder Tiefe wählen (config.json: deep_scrape_timeout)"
     except Exception as e:
         _record_tool_call("deep_scrape", {"url": url, "max_pages": max_pages, "max_depth": max_depth}, False, str(e))
         return f"❌ Deep Scrape Fehler: {str(e)}"

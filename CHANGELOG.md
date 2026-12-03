@@ -1,5 +1,12 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.11.5] – 2026-12-03 (Zeitlimit beim Scrapen)
+
+### Behoben
+- **`web_scrape` und `deep_scrape` haben ein Zeitlimit** (60 s bzw. 300 s, einstellbar in `config.json` mit `scrape_timeout` und `deep_scrape_timeout`). Ein hängender Crawl konnte den MCP-Server vorher beliebig lange blockieren. Beim Abbruch von `deep_scrape` gehen die bis dahin gelesenen Seiten verloren.
+
+---
+
 ## [1.11.4] – 2026-12-03 (Vorlesen)
 
 ### Behoben

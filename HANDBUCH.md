@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.11.4
+> Stand: Dezember 2026 · Version 1.11.5
 
 ---
 
@@ -432,8 +432,9 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.2 | 03.12.2026 | Sicherheit: MCP Proxy nur lokal; Schreib-Tools abgesichert, Sicherungen mit Zeitstempel |
 | v1.11.3 | 03.12.2026 | `use_skill` nur bei exaktem Keyword, für alle Tools; ohne `torch`/`sentence-transformers` |
 | v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
+| v1.11.5 | 03.12.2026 | MCP: Zeitlimit für `web_scrape` und `deep_scrape` |
 
-> Stand: Dezember 2026 · Version 1.11.4
+> Stand: Dezember 2026 · Version 1.11.5
 
 ---
 
@@ -865,6 +866,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.2 | 03.12.2026 | Sicherheit: MCP Proxy nur lokal; Schreib-Tools abgesichert, Sicherungen mit Zeitstempel |
 | v1.11.3 | 03.12.2026 | `use_skill` nur bei exaktem Keyword, für alle Tools; ohne `torch`/`sentence-transformers` |
 | v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
+| v1.11.5 | 03.12.2026 | MCP: Zeitlimit für `web_scrape` und `deep_scrape` |
 
 ---
 
