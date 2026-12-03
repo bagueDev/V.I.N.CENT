@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.11.1
+> Stand: Dezember 2026 · Version 1.11.2
 
 ---
 
@@ -429,8 +429,9 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.10.0 | 03.12.2026 | Launcher: Speicher-Prognose, GGUF-Erkennung, Build-Auswahl, Erkennung fremder `llama-server`, `server_host` |
 | v1.11.0 | 03.12.2026 | Oberfläche: aufklappbare Abschnitte, feste Aktionsleiste, Chat mit Stopp-Knopf und aufklappbarer Seitenleiste |
 | v1.11.1 | 03.12.2026 | MCP: `vincent_status` und `vincent://tools` richten sich nach den registrierten Tools; `list_memory` ohne Projekt-Abschnitte |
+| v1.11.2 | 03.12.2026 | Sicherheit: MCP Proxy nur lokal; Schreib-Tools abgesichert, Sicherungen mit Zeitstempel |
 
-> Stand: Dezember 2026 · Version 1.11.1
+> Stand: Dezember 2026 · Version 1.11.2
 
 ---
 
@@ -859,6 +860,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.10.0 | 03.12.2026 | Launcher: Speicher-Prognose, GGUF-Erkennung, Build-Auswahl, Erkennung fremder `llama-server`, `server_host` |
 | v1.11.0 | 03.12.2026 | Oberfläche: aufklappbare Abschnitte, feste Aktionsleiste, Chat mit Stopp-Knopf und aufklappbarer Seitenleiste |
 | v1.11.1 | 03.12.2026 | MCP: `vincent_status` und `vincent://tools` richten sich nach den registrierten Tools; `list_memory` ohne Projekt-Abschnitte |
+| v1.11.2 | 03.12.2026 | Sicherheit: MCP Proxy nur lokal; Schreib-Tools abgesichert, Sicherungen mit Zeitstempel |
 
 ---
 

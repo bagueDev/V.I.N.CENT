@@ -1,5 +1,18 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.11.2] – 2026-12-03 (Sicherheit)
+
+### Sicherheit
+- **MCP Proxy nur noch lokal:** Mit angehaktem „MCP Proxy“ (oder `--agent`/`--tools`) startet `llama-server` mit `--host 127.0.0.1 --cors-origins localhost`, auch wenn `server_host` oder eigene Flags etwas anderes sagen. Vorher konnten Geräte im LAN und fremde Webseiten über den Proxy die MCP-Tools erreichen. Ohne Proxy gilt weiter `server_host`.
+- **`write_file`:** Ein vorbereiteter Symlink namens `datei.tmp` oder `datei.bak` konnte Dateien außerhalb der erlaubten Ordner überschreiben.
+- **`create_diagram` (`save_to`) und `browser_screenshot`** prüfen jetzt den Pfad. Screenshots nur als `.png`/`.jpg`/`.jpeg`; relative Pfade gelten ab dem Arbeitsordner.
+
+### Behoben
+- **Schreib-Tools** löschen keine vorhandene `datei.tmp` mehr, behalten Dateirechte (z. B. ausführbare Skripte) und lassen Symlinks bestehen.
+- **Sicherungen** heißen jetzt `datei.bak_<Zeitstempel>` und werden nie überschrieben; vorher blieb nur der vorletzte Stand. Schlägt die Sicherung fehl, wird nicht geschrieben. Alte Sicherungen werden nicht automatisch gelöscht.
+
+---
+
 ## [1.11.1] – 2026-12-03 (MCP-Kleinigkeiten)
 
 ### Behoben

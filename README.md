@@ -109,6 +109,7 @@ Three ways to interact with your model:
 - **Mehrere llama.cpp-Builds:** weitere `llama*`-Ordner neben dem konfigurierten Build sind wählbar. Eigene Liste in `config.json`: `"llama_builds": {"Name": "/pfad/llama-server"}`.
 - **Laufende Server:** ein `llama-server`, den der Launcher nicht gestartet hat, wird erkannt und erst nach Rückfrage beendet.
 - **`server_host`:** Standard `0.0.0.0` (im LAN erreichbar, **ohne Passwort**). Nur lokal: `"server_host": "127.0.0.1"`.
+- **MCP Proxy:** ist er angehakt, lauscht `llama-server` immer nur lokal (`127.0.0.1`) und sperrt fremde Webseiten per CORS aus.
 
 ---
 

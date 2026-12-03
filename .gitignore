@@ -10,6 +10,7 @@ test_daten/
 modelfile.ini
 Manuell_modelfile.ini
 *.bak
+*.bak_*
 vincent_60s_vertical.mp4
 vincent_media/
 todo.html

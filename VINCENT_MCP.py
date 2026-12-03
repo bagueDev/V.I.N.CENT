@@ -12,6 +12,7 @@ Der Server läuft standardmäßig auf http://127.0.0.1:8000/mcp
 import sys
 import os
 import shutil
+import uuid
 import io
 import warnings
 # Suppress the RequestsDependencyWarning to prevent UI confusion
@@ -135,15 +136,42 @@ def _recorded(tool_name: str):
     return decorator
 
 def _chunked_write(path: str, content: str, mode: str = 'w'):
-    """Schreibt/appendet Content. 'w'-Modus atomar (Temp + os.replace)."""
+    """Schreibt/appendet Content. 'w'-Modus atomar (Temp + os.replace).
+    Symlinks bleiben erhalten (geschrieben wird ins Ziel), ebenso die Dateirechte."""
     if mode == 'a':
         with open(path, 'a', encoding='utf-8') as f:
             f.write(content)
         return
-    tmp = path + ".tmp"
-    with open(tmp, 'w', encoding='utf-8') as f:
-        f.write(content)
-    os.replace(tmp, path)
+    target = os.path.realpath(path)
+    try:
+        rights = os.stat(target).st_mode & 0o7777
+    except FileNotFoundError:
+        rights = None
+    folder = os.path.dirname(target)
+    os.makedirs(folder, exist_ok=True)
+    # Zufälliger Name und O_EXCL: trifft nie eine vorhandene Datei oder einen Symlink
+    tmp = os.path.join(folder, f".vincent-{uuid.uuid4().hex}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if rights is None else 0o600)
+    try:
+        with open(fd, 'w', encoding='utf-8') as f:
+            f.write(content)
+        if rights is not None:
+            os.chmod(tmp, rights)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+def _backup_file(path: str) -> str:
+    """Sichert eine Datei als <name>.bak_<Zeitstempel> und überschreibt dabei nie etwas."""
+    import datetime
+    source = os.path.realpath(path)
+    backup = source + ".bak_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with open(fd, 'wb') as out, open(source, 'rb') as original:
+        shutil.copyfileobj(original, out)
+    shutil.copystat(source, backup)
+    return backup
 
 # ========== TOOL DEFINITIONS ==========
 
@@ -213,18 +241,14 @@ def write_file(filepath: str = None, path: str = None, content: str = "", base64
         if len(content) > 16000:
             return f"❌ Content zu groß ({len(content)} Zeichen). Max 16000 Zeichen.\nAufteilen:\n1. write_file(filepath=\"...\", content=\"# section1\\n# section2\\n...\")\n2. append_to_file(filepath=\"...\", content=\"# section1\\n...\")\n3. append_to_file(filepath=\"...\", content=\"# section2\\n...\")"
         
-        # Backup bei vorhandener Datei
-        if os.path.exists(actual_path):
-            try:
-                shutil.copy2(actual_path, actual_path + ".bak")
-            except Exception:
-                pass
+        # Backup bei vorhandener Datei; schlägt es fehl, wird nicht überschrieben
+        backup = _backup_file(actual_path) if os.path.isfile(actual_path) else None
         
-        os.makedirs(os.path.dirname(actual_path) or '.', exist_ok=True)
         _chunked_write(actual_path, content, 'w')
         
         _record_tool_call("write_file", {"filepath": actual_path, "content_length": len(content)}, True, f"Datei geschrieben: {actual_path}")
-        return f"✅ Datei geschrieben: {actual_path} ({len(content)} Zeichen)"
+        note = f", Backup: {backup}" if backup else ""
+        return f"✅ Datei geschrieben: {actual_path} ({len(content)} Zeichen{note})"
     except Exception as e:
         _record_tool_call("write_file", {"filepath": actual_path}, False, str(e))
         return f"❌ Fehler beim Schreiben: {str(e)}"
@@ -884,7 +908,11 @@ def browser_screenshot(filepath: str = None, path: str = "screenshot.png") -> st
         filepath: Pfad zum Speichern des Screenshots (bevorzugt)
         path: Alternativer Parametername (für Abwärtskompatibilität, Standard: screenshot.png)
     """
-    actual_path = filepath or path
+    actual_path = os.path.realpath(resolve_path(filepath or path))
+    if not is_path_allowed(actual_path):
+        return f"❌ Zugriff verweigert: {actual_path}"
+    if not actual_path.lower().endswith((".png", ".jpg", ".jpeg")):
+        return "❌ Fehler: Screenshot nur als .png, .jpg oder .jpeg speichern"
     try:
         return _sync_browser_screenshot(actual_path)
     except Exception as e:
@@ -2293,9 +2321,7 @@ def patch_file(file_path: str = None, filepath: str = None, path: str = None, st
         content = head + new_content + "".join(lines[end_line:])
         
         # Backup mit Timestamp (Mikrosekunden, damit schnelle Folgeaufrufe nichts überschreiben)
-        import datetime
-        backup_path = actual_path + ".bak_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        shutil.copy2(actual_path, backup_path)
+        backup_path = _backup_file(actual_path)
         
         with open(actual_path, 'w', encoding='utf-8', newline='') as f:
             f.write(content.replace("\n", eol))
@@ -3047,6 +3073,12 @@ def create_diagram(
         description: Was soll visualisiert werden
         save_to: Optionaler Dateipfad zum Speichern
     """
+    # Pfad prüfen, bevor das Modell gefragt wird
+    if save_to:
+        save_to = resolve_path(save_to)
+        if not is_path_allowed(save_to):
+            return f"❌ Zugriff verweigert: {save_to}"
+    
     type_prompts = {
         "architecture": """Generate a Mermaid architecture diagram for: {description}
 
@@ -3313,10 +3345,12 @@ gitGraph
     mermaid_code = '\n'.join(cleaned_lines).strip()
     
     if save_to:
-        import os
-        os.makedirs(os.path.dirname(save_to) if os.path.dirname(save_to) else ".", exist_ok=True)
-        with open(save_to, "w", encoding="utf-8") as f:
-            f.write(f"```mermaid\n{mermaid_code}\n```\n")
+        try:
+            if os.path.isfile(save_to):
+                _backup_file(save_to)
+            _chunked_write(save_to, f"```mermaid\n{mermaid_code}\n```\n")
+        except Exception as e:
+            return f"❌ Fehler beim Speichern: {str(e)}\n\n```mermaid\n{mermaid_code}\n```"
         return f"✅ Diagramm gespeichert: {save_to}\n\n```mermaid\n{mermaid_code}\n```"
     
     return f"```mermaid\n{mermaid_code}\n```"

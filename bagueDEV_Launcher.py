@@ -51,7 +51,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.11.1"
+VERSION = "1.11.2"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
@@ -437,6 +437,19 @@ def _listening_inodes(port):
         except (OSError, ValueError, IndexError):
             pass
     return inodes
+
+
+# Flags, mit denen llama-server Anfragen an den MCP-Server weiterreicht bzw. Tools ausführt
+TOOL_FLAGS = ("--webui-mcp-proxy", "--ui-mcp-proxy", "--agent", "--tools")
+
+
+def lock_down_tools(cmd):
+    """Mit Tool-Zugriff nur lokal lauschen und fremde Webseiten per CORS aussperren.
+    Die Angaben stehen am Ende, weil bei llama-server die letzte gewinnt."""
+    env = any(os.environ.get(name) for name in ("LLAMA_ARG_UI_MCP_PROXY", "LLAMA_ARG_WEBUI_MCP_PROXY"))
+    if not env and not any(arg.split("=")[0] in TOOL_FLAGS for arg in cmd):
+        return cmd
+    return cmd + ["--host", "127.0.0.1", "--cors-origins", "localhost"]
 
 
 def foreign_llama_server(port):
@@ -900,7 +913,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
       <input type="checkbox" id="mcpProxy" style="width:16px;height:16px;cursor:pointer;">
-      <span style="font-size:0.7rem;color:var(--muted);">MCP Proxy</span>
+      <span style="font-size:0.7rem;color:var(--muted);" title="Mit MCP Proxy ist llama-server nur auf diesem Rechner erreichbar, nicht im LAN">MCP Proxy (nur lokal)</span>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
       <input type="checkbox" id="useJinja" checked style="width:16px;height:16px;cursor:pointer;">
@@ -1508,7 +1521,7 @@ function updatePreview() {
   const ubatch = document.getElementById('ubatchSize').value;
   const mt = document.getElementById('maxTokens').value;
   const fa = document.getElementById('flashAttn').checked ? ' --flash-attn 1' : '';
-  const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy' : '';
+  const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy --host 127.0.0.1 --cors-origins localhost' : '';
   const reasoning = ' --reasoning-format ' + document.getElementById('reasoning').value;
   const ct = document.querySelector('input[name="chatTemplate"]:checked');
   const ctFlag = ct && ct.value === 'qwen' ? ' --chat-template-file qwen_fixed.jinja' : ct && ct.value === 'gemma' ? ' --chat-template-file gemma_fixed.jinja' : ct && ct.value === 'gptoss' ? ' --chat-template-file gptoss_fixed.jinja' : '';
@@ -2964,6 +2977,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 preset_path = os.path.join(LAUNCHER_DIR, "modelfile.ini")
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
+            cmd = lock_down_tools(cmd)
             try:
                 with proc_lock:
                     server_process = subprocess.Popen(
