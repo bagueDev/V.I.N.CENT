@@ -11,7 +11,7 @@
 3. [Die Hardware‑Realität 2024–2026: Die RAM‑Krise](#3-die-hardware-realitat-20242026-die-ramkrise)
 4. [Die Hardware, die wirklich zählt](#4-die-hardware-die-wirklich-zahlt)
 5. [Was dieses Toolkit IST (und was nicht)](#5-was-dieses-toolkit-ist-und-was-nicht)
-6. [Abgrenzung zu anderen Tools](#6-abgrenzung-zu-anderen-tools)
+6. [Für wen ist das Toolkit?](#6-für-wen-ist-das-toolkit)
 7. [Die Bausteine](#7-die-bausteine)
 8. [Datenschutz & Kontrolle](#8-datenschutz--kontrolle)
 9. [Loslegen](#9-loslegen)
@@ -165,42 +165,14 @@ Die beste Hardware ist die, die du schon hast. Mit der richtigen Software.
 
 ---
 
-## 6. Abgrenzung zu anderen Tools
+## 6. Für wen ist das Toolkit?
 
-Ja, es gibt bereits Tools wie **Ollama**, **LM Studio** oder **GPT4All**.
-Und ja, viele davon haben mehr Komfort-Features – aber hier ist, was **nur wir** können:
-
-### Feature-Vergleich
-
-| Funktion | Community Launcher | Ollama | LM Studio |
-|---|---|---|---|
-| **MCP Server (50+ Tools)** | ✅ integriert | ❌ (nur via Dritt-Bridges) | ⚠️ nur Host (fremde Server), kein eigener Tool-Server |
-| **Browser-Automation** | ✅ Playwright (klicken, tippen, Tabs, Screenshots) | ❌ | ⚠️ via MCP-Server (z.B. playwright-mcp), kein eingebauter Browser |
-| **ChromaDB Memory** | ✅ semantisches Langzeitgedächtnis + Skill-Vorschläge (human-in-the-loop) | ❌ | ❌ |
-| **Live-Hardware-Telemetrie** | ✅ GPU-Temp, Junction, Lüfter, PPT | ❌ | ⚠️ nur Last/VRAM/tok-s, keine Temp/Lüfter/Power |
-| **Claude Code CLI Support** | ✅ Qwen+Gemma Template-Fixes | ❌ | ❌ |
-| **MCP Proxy** | ✅ Tool-Calls an andere MCP-Server | ❌ | ❌ |
-| **WebUI von jedem Gerät** | ✅ browserbasiert, LAN | ❌ (Desktop-App + CLI, kein Browser-/LAN-UI) | ⚠️ nur Desktop, kein Browser-/LAN-Zugriff |
-| **Telemetrie** | **keine** | ⚠️ keine Nutzungs-Telemetrie, aber Update-/Katalog-Calls (teils nicht abschaltbar) | ⚠️ kein Tracking, aber Modell-Suche via eigenem Proxy + Update-Checks |
-| **Modell-Download** | ❌ manuell | ✅ `ollama pull` | ✅ integriert |
-| **Modell-Bibliothek** | ❌ keine Galerie | ✅ gross | ✅ gross |
-
-*LM Studio ist seit v0.3.17 MCP-Host (fremde Server inkl. Playwright nutzbar, kein eigener Tool-Server). Ollama: keine Nutzungs-Telemetrie, aber stündliche Update-Checks + Modell-Katalog-Calls, teils nicht abschaltbar.*
-
-### Philosophie
-
-Ollama ist gut, wenn du **20 Modelle automatisch verwalten** willst.
-LM Studio ist gut, wenn du eine **polierte Desktop-Oberfläche** willst.
-
-Wir sind gut, wenn du:
+Das Toolkit passt zu dir, wenn du:
 - Einen **MCP-Server mit 50+ Tools** brauchst (Browser, Memory, Dateien, Web-Scraping, Trends)
 - **Hardware überwachen** willst (GPU-Temperatur, Lüfter, Stromverbrauch)
-- **Claude Code CLI** mit lokalen Modellen nutzen willst (Qwen & Gemma funktionieren out-of-the-box)
-- **100% offline** arbeiten willst – kein Telemetrie, kein Account, keine Cloud
+- **Claude Code CLI** mit lokalen Modellen nutzen willst (mit Template-Fixes für Qwen und Gemma)
+- **lokal** arbeiten willst: Modell, Gedächtnis und Werkzeuge laufen auf deinem Rechner
 - Ein **einzelnes Modell** starten willst und es soll **einfach funktionieren**
-
-Beide Ansätze sind legitim.
-Wir haben uns für den einfachen, local-first Weg entschieden.
 
 ---
 
@@ -239,14 +211,18 @@ Keine Cloud, keine API‑Kosten.
 
 ## 8. Datenschutz & Kontrolle
 
-- 100% lokal
-- Keine Cloud
-- Keine Telemetrie
-- Keine API‑Keys
-- Keine versteckten Calls
+### Was auf deinem Rechner bleibt
+Sprachmodell (llama.cpp), Chat, Launcher, MCP-Server sowie Gedächtnis und Projekt-RAG (ChromaDB mit lokalem Embedding-Modell). Kein Konto, keine Cloud-KI.
 
-Du behältst die Kontrolle.
-Nicht Big Tech.
+### Wann etwas ins Netz geht
+- Web-Tools (Suche, Scraping, Browser, Trends, News, Wetter): Suchbegriffe und Adressen verlassen deinen Rechner. Tavily braucht einen API-Key.
+- Erster Gebrauch von Gedächtnis oder RAG: ChromaDB lädt einmalig `all-MiniLM-L6-v2` (ca. 80 MB) von `chroma-onnx-models.s3.amazonaws.com`.
+- Installation und Herunterladen von Modellen.
+- Programme über `run_command`, die selbst etwas nachladen.
+- MCP-Client mit Cloud-Modell: Die Tool-Ergebnisse gehen an dessen Anbieter.
+
+### Im eigenen Netzwerk
+Launcher und MCP-Server sind nur auf diesem Rechner erreichbar. `llama-server` ist standardmäßig im LAN erreichbar, **ohne Passwort** (`"server_host": "127.0.0.1"` ändert das). Mit „MCP Proxy“ lauscht er immer nur lokal.
 
 ---
 
@@ -272,13 +248,16 @@ cp config.example.json config.json
 # → config.json öffnen: llama-server-Pfad, Modelle-Verzeichnis(se), Workspace eintragen
 #   Mehrere Modell-Ordner? models_dir als Liste: ["/pfad1", "/pfad2"] (Einzel-String geht auch)
 
-# 5. Launcher starten
+# 5. MCP-Server starten (eigenes Terminal, Venv aktiv; nur nötig für die Tools)
+python3 VINCENT_MCP.py
+
+# 6. Launcher starten (zweites Terminal)
 python3 bagueDEV_Launcher.py
 
-# 6. Im Browser öffnen
+# 7. Im Browser öffnen
 # → http://localhost:9999
 
-# 7. Modell auswählen und starten
+# 8. Modell auswählen und starten
 # → Chat öffnen, Tools aktivieren, fertig.
 # → Vorlesen (EN/DE): 🔊-Haken + Stimme (Liam/Heart/Bella/Emma/Thorsten/Martin/Victoria) → Antwort wird via Kokoro
 #   auf :7865 vertont (CPU-Modus, Gradio muss laufen). WAV per Player downloadbar.
@@ -445,7 +424,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 3. [Die Hardware‑Realität 2024–2026: Die RAM‑Krise](#3-die-hardware-realitat-20242026-die-ramkrise)
 4. [Die Hardware, die wirklich zählt](#4-die-hardware-die-wirklich-zahlt)
 5. [Was dieses Toolkit IST (und was nicht)](#5-was-dieses-toolkit-ist-und-was-nicht)
-6. [Abgrenzung zu anderen Tools](#6-abgrenzung-zu-anderen-tools)
+6. [Für wen ist das Toolkit?](#6-für-wen-ist-das-toolkit)
 7. [Die Bausteine](#7-die-bausteine)
 8. [Datenschutz & Kontrolle](#8-datenschutz--kontrolle)
 9. [Loslegen](#9-loslegen)
@@ -599,42 +578,14 @@ Die beste Hardware ist die, die du schon hast. Mit der richtigen Software.
 
 ---
 
-## 6. Abgrenzung zu anderen Tools
+## 6. Für wen ist das Toolkit?
 
-Ja, es gibt bereits Tools wie **Ollama**, **LM Studio** oder **GPT4All**.
-Und ja, viele davon haben mehr Komfort-Features – aber hier ist, was **nur wir** können:
-
-### Feature-Vergleich
-
-| Funktion | Community Launcher | Ollama | LM Studio |
-|---|---|---|---|
-| **MCP Server (50+ Tools)** | ✅ integriert | ❌ (nur via Dritt-Bridges) | ⚠️ nur Host (fremde Server), kein eigener Tool-Server |
-| **Browser-Automation** | ✅ Playwright (klicken, tippen, Tabs, Screenshots) | ❌ | ⚠️ via MCP-Server (z.B. playwright-mcp), kein eingebauter Browser |
-| **ChromaDB Memory** | ✅ semantisches Langzeitgedächtnis + Skill-Vorschläge (human-in-the-loop) | ❌ | ❌ |
-| **Live-Hardware-Telemetrie** | ✅ GPU-Temp, Junction, Lüfter, PPT | ❌ | ⚠️ nur Last/VRAM/tok-s, keine Temp/Lüfter/Power |
-| **Claude Code CLI Support** | ✅ Qwen+Gemma Template-Fixes | ❌ | ❌ |
-| **MCP Proxy** | ✅ Tool-Calls an andere MCP-Server | ❌ | ❌ |
-| **WebUI von jedem Gerät** | ✅ browserbasiert, LAN | ❌ (Desktop-App + CLI, kein Browser-/LAN-UI) | ⚠️ nur Desktop, kein Browser-/LAN-Zugriff |
-| **Telemetrie** | **keine** | ⚠️ keine Nutzungs-Telemetrie, aber Update-/Katalog-Calls (teils nicht abschaltbar) | ⚠️ kein Tracking, aber Modell-Suche via eigenem Proxy + Update-Checks |
-| **Modell-Download** | ❌ manuell | ✅ `ollama pull` | ✅ integriert |
-| **Modell-Bibliothek** | ❌ keine Galerie | ✅ gross | ✅ gross |
-
-*LM Studio ist seit v0.3.17 MCP-Host (fremde Server inkl. Playwright nutzbar, kein eigener Tool-Server). Ollama: keine Nutzungs-Telemetrie, aber stündliche Update-Checks + Modell-Katalog-Calls, teils nicht abschaltbar.*
-
-### Philosophie
-
-Ollama ist gut, wenn du **20 Modelle automatisch verwalten** willst.
-LM Studio ist gut, wenn du eine **polierte Desktop-Oberfläche** willst.
-
-Wir sind gut, wenn du:
+Das Toolkit passt zu dir, wenn du:
 - Einen **MCP-Server mit 50+ Tools** brauchst (Browser, Memory, Dateien, Web-Scraping, Trends)
 - **Hardware überwachen** willst (GPU-Temperatur, Lüfter, Stromverbrauch)
-- **Claude Code CLI** mit lokalen Modellen nutzen willst (Qwen & Gemma funktionieren out-of-the-box)
-- **100% offline** arbeiten willst – kein Telemetrie, kein Account, keine Cloud
+- **Claude Code CLI** mit lokalen Modellen nutzen willst (mit Template-Fixes für Qwen und Gemma)
+- **lokal** arbeiten willst: Modell, Gedächtnis und Werkzeuge laufen auf deinem Rechner
 - Ein **einzelnes Modell** starten willst und es soll **einfach funktionieren**
-
-Beide Ansätze sind legitim.
-Wir haben uns für den einfachen, local-first Weg entschieden.
 
 ---
 
@@ -673,14 +624,18 @@ Keine Cloud, keine API‑Kosten.
 
 ## 8. Datenschutz & Kontrolle
 
-- 100% lokal
-- Keine Cloud
-- Keine Telemetrie
-- Keine API‑Keys
-- Keine versteckten Calls
+### Was auf deinem Rechner bleibt
+Sprachmodell (llama.cpp), Chat, Launcher, MCP-Server sowie Gedächtnis und Projekt-RAG (ChromaDB mit lokalem Embedding-Modell). Kein Konto, keine Cloud-KI.
 
-Du behältst die Kontrolle.
-Nicht Big Tech.
+### Wann etwas ins Netz geht
+- Web-Tools (Suche, Scraping, Browser, Trends, News, Wetter): Suchbegriffe und Adressen verlassen deinen Rechner. Tavily braucht einen API-Key.
+- Erster Gebrauch von Gedächtnis oder RAG: ChromaDB lädt einmalig `all-MiniLM-L6-v2` (ca. 80 MB) von `chroma-onnx-models.s3.amazonaws.com`.
+- Installation und Herunterladen von Modellen.
+- Programme über `run_command`, die selbst etwas nachladen.
+- MCP-Client mit Cloud-Modell: Die Tool-Ergebnisse gehen an dessen Anbieter.
+
+### Im eigenen Netzwerk
+Launcher und MCP-Server sind nur auf diesem Rechner erreichbar. `llama-server` ist standardmäßig im LAN erreichbar, **ohne Passwort** (`"server_host": "127.0.0.1"` ändert das). Mit „MCP Proxy“ lauscht er immer nur lokal.
 
 ---
 
@@ -690,8 +645,8 @@ Nicht Big Tech.
 
 ```bash
 # 1. Repository klonen
-git clone https://github.com/bagueDev/community-launcher
-cd community-launcher
+git clone https://github.com/bagueDev/V.I.N.CENT
+cd V.I.N.CENT
 
 # 2. Venv erstellen
 python3 -m venv venv
@@ -706,13 +661,16 @@ cp config.example.json config.json
 # → config.json öffnen: llama-server-Pfad, Modelle-Verzeichnis(se), Workspace eintragen
 #   Mehrere Modell-Ordner? models_dir als Liste: ["/pfad1", "/pfad2"] (Einzel-String geht auch)
 
-# 5. Launcher starten
+# 5. MCP-Server starten (eigenes Terminal, Venv aktiv; nur nötig für die Tools)
+python3 VINCENT_MCP.py
+
+# 6. Launcher starten (zweites Terminal)
 python3 bagueDEV_Launcher.py
 
-# 6. Im Browser öffnen
+# 7. Im Browser öffnen
 # → http://localhost:9999
 
-# 7. Modell auswählen und starten
+# 8. Modell auswählen und starten
 # → Chat öffnen, Tools aktivieren, fertig.
 # → Vorlesen (EN/DE): 🔊-Haken + Stimme (Liam/Heart/Bella/Emma/Thorsten/Martin/Victoria) → Antwort wird via Kokoro
 #   auf :7865 vertont (CPU-Modus, Gradio muss laufen). WAV per Player downloadbar.

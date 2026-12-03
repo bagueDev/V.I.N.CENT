@@ -51,73 +51,33 @@ python3 bagueDEV_Launcher.py
 
 ---
 
-## Why not just Ollama / LM Studio?
+## Lokal & Datenschutz / Local & Privacy
 
-**EN** — Fair question. Here is what you get here that you **cannot** get from Ollama or LM Studio:
+**DE** — **Was auf deinem Rechner bleibt:** Sprachmodell (llama.cpp), Chat, Launcher, MCP-Server sowie Gedächtnis und Projekt-RAG (ChromaDB mit lokalem Embedding-Modell). Kein Konto, keine Cloud-KI, kein Abo.
 
-| Capability | Community Launcher | Ollama | LM Studio |
-|---|---|---|---|
-| **MCP Server (50+ tools)** | ✅ built-in — file ops, browser, search, memory, diagram, sandbox | ❌ (3rd-party bridges only) | ⚠️ host only (3rd-party servers), no built-in tool server |
-| **Browser automation** | ✅ dedicated Playwright subprocess (click, type, tabs, screenshots) | ❌ | ⚠️ via MCP server (e.g. playwright-mcp), no built-in browser |
-| **ChromaDB memory** | ✅ semantic long-term memory + skill suggestions (human-in-the-loop) | ❌ | ❌ |
-| **Live hardware telemetry** | ✅ GPU temp, junction, fan, PPT power draw during inference | ❌ | ⚠️ load/VRAM/tok-s only, no temp/fan/power |
-| **Claude Code CLI** | ✅ works with local models (Qwen, Gemma via template fixes) | ❌ | ❌ |
-| **MCP Proxy** | ✅ proxy tool calls to other MCP servers | ❌ | ❌ |
-| **Web UI from any device** | ✅ browser-based, accessible on your LAN | ❌ (desktop app + CLI, no browser/LAN UI) | ⚠️ desktop only, no browser/LAN access |
-| **Telemetry** | **none** — zero, not even opt-in | ⚠️ no usage telemetry, but update/catalog calls (partly non-disableable) | ⚠️ no tracking, but model search via own proxy + update checks |
-| **Model download** | ❌ manual GGUF placement | ✅ `ollama pull` | ✅ built-in |
-| **Model library** | ❌ no curated gallery | ✅ large | ✅ large |
+**Wann etwas ins Netz geht:**
+- wenn das Modell ein Web-Tool nutzt (Suche, Scraping, Browser, Trends, News, Wetter): Dann verlassen Suchbegriffe und Adressen deinen Rechner. Tavily braucht dafür einen API-Key.
+- beim ersten Gebrauch von Gedächtnis oder RAG: ChromaDB lädt einmalig sein Embedding-Modell `all-MiniLM-L6-v2` (ca. 80 MB) von `chroma-onnx-models.s3.amazonaws.com`.
+- bei der Installation und beim Herunterladen von Modellen.
+- wenn Programme, die über `run_command` laufen, selbst etwas nachladen.
+- wenn du den MCP-Server an einen Client mit Cloud-Modell anschließt: Dann gehen die Tool-Ergebnisse an dessen Anbieter.
 
-Ollama is great if you want to **manage 20 models** and pull them from a library.
-LM Studio is great if you want a **polished desktop GUI**.
-This toolkit is for you if you want **MCP tools, browser automation, memory, and hardware telemetry** — all local, all free, no accounts.
+**Im eigenen Netzwerk:** Launcher und MCP-Server sind nur auf diesem Rechner erreichbar. `llama-server` ist standardmäßig **im LAN erreichbar, ohne Passwort** (`"server_host": "127.0.0.1"` in `config.json` ändert das). Mit „MCP Proxy“ lauscht er immer nur lokal.
 
-*LM Studio acts as MCP host since v0.3.17 (any 3rd-party server incl. Playwright usable, no built-in tool server). Ollama: no usage telemetry, but hourly update checks + model catalog calls, partly non-disableable.*
+**Gemessen** (v1.11.5, Linux, `strace`, kurze Läufe): Der MCP-Server im Leerlauf, Gedächtnis, RAG und Skills mit bereits geladenem Embedding-Modell sowie der Start des Launchers bauten keine Internetverbindung auf; Startseite und Chat forderten nichts von außen an. Nicht gemessen: `llama-server`, die Browser-Tools (Chromium) und der Kokoro-Server fürs Vorlesen.
 
-**DE** — Gute Frage. Hier siehst du, was du **nur** hier bekommst:
+**EN** — **What stays on your machine:** the language model (llama.cpp), chat, launcher, MCP server, plus memory and project RAG (ChromaDB with a local embedding model). No account, no cloud AI, no subscription.
 
-| Funktion | Community Launcher | Ollama | LM Studio |
-|---|---|---|---|
-| **MCP Server (50+ Tools)** | ✅ integriert — Dateien, Browser, Suche, Memory, Diagramme, Sandbox | ❌ (nur via Dritt-Bridges) | ⚠️ nur Host (fremde Server), kein eigener Tool-Server |
-| **Browser-Automation** | ✅ eigener Playwright-Prozess (klicken, tippen, Tabs, Screenshots) | ❌ | ⚠️ via MCP-Server (z.B. playwright-mcp), kein eingebauter Browser |
-| **ChromaDB Memory** | ✅ semantisches Langzeitgedächtnis + Skill-Vorschläge (human-in-the-loop) | ❌ | ❌ |
-| **Live-Hardware-Telemetrie** | ✅ GPU-Temp, Junction, Lüfter, PPT während der Inference | ❌ | ⚠️ nur Last/VRAM/tok-s, keine Temp/Lüfter/Power |
-| **Claude Code CLI** | ✅ funktioniert mit lokalen Modellen (Qwen, Gemma via Template-Fixes) | ❌ | ❌ |
-| **MCP Proxy** | ✅ Tool-Aufrufe an andere MCP-Server weiterleiten | ❌ | ❌ |
-| **WebUI von jedem Gerät** | ✅ browserbasiert, via LAN erreichbar | ❌ (Desktop-App + CLI, kein Browser-/LAN-UI) | ⚠️ nur Desktop, kein Browser-/LAN-Zugriff |
-| **Telemetrie** | **keine** — null, nicht mal opt-in | ⚠️ keine Nutzungs-Telemetrie, aber Update-/Katalog-Calls (teils nicht abschaltbar) | ⚠️ kein Tracking, aber Modell-Suche via eigenem Proxy + Update-Checks |
-| **Modell-Download** | ❌ manuelle GGUF-Platzierung | ✅ `ollama pull` | ✅ integriert |
-| **Modell-Bibliothek** | ❌ keine kuratierte Galerie | ✅ gross | ✅ gross |
+**When something goes online:**
+- when the model uses a web tool (search, scraping, browser, trends, news, weather): search terms and addresses then leave your machine. Tavily needs an API key.
+- on first use of memory or RAG: ChromaDB downloads its embedding model `all-MiniLM-L6-v2` (about 80 MB) once from `chroma-onnx-models.s3.amazonaws.com`.
+- during installation and when you download models.
+- when programs started through `run_command` fetch something themselves.
+- when you connect the MCP server to a client with a cloud model: tool results then go to that provider.
 
-Ollama ist gut, wenn du **20 Modelle verwalten** und aus einer Bibliothek ziehen willst.
-LM Studio ist gut, wenn du eine **polierte Desktop-Oberfläche** willst.
-Dieses Toolkit ist für dich, wenn du **MCP-Tools, Browser-Automation, Memory und Hardware-Telemetrie** brauchst — alles lokal, alles kostenlos, ohne Accounts.
+**On your network:** launcher and MCP server are reachable from this machine only. `llama-server` is **reachable on your LAN by default, without a password** (set `"server_host": "127.0.0.1"` in `config.json` to change that). With “MCP Proxy” it always listens locally only.
 
-*LM Studio ist seit v0.3.17 MCP-Host (fremde Server inkl. Playwright nutzbar, kein eigener Tool-Server). Ollama: keine Nutzungs-Telemetrie, aber stündliche Update-Checks + Modell-Katalog-Calls, teils nicht abschaltbar.*
-
----
-
-**EN** — A web UI that takes the pain out of `llama.cpp`. Pick a model from your folders, set parameters with your mouse (ctx, layers, threads, flash-attn, MTP, MCP proxy, sampling presets), and hit start. During inference you get live hardware telemetry: GPU temperature, junction temp, fan speed, PPT power draw, CPU temp, and token throughput.
-
-Three ways to interact with your model:
-
-| Interface | Purpose |
-|---|---|
-| **bagueDev Chat** | Quick tests, clean chat UI with live metrics |
-| **Native llama.cpp WebUI** | Agentic tasks via MCP proxy, chat history |
-| **Continue.dev (VS Code)** | Same local model inside your editor |
-
-**DE** — Eine WebUI, die `llama.cpp` endlich bedienbar macht. Wähle ein Modell aus deinen Ordnern, setze Parameter mit der Maus (ctx, layers, threads, flash-attn, MTP, MCP proxy, Sampling-Presets), und starte. Während der Inference siehst du Live-Hardware-Daten: GPU-Temperatur, Junction-Temp, Lüfterdrehzahl, PPT-Leistung, CPU-Temp und Token-Durchsatz.
-
-### Launcher-Funktionen / Launcher features
-
-- **Oberfläche / interface:** aufklappbare Abschnitte mit Zusammenfassung, feste Aktionsleiste; im Chat Stopp-Knopf und aufklappbare Seitenleiste.
-- **Speicher-Prognose / memory forecast:** Trockenlauf mit `llama-fit-params` aus dem gewählten Build: passt / knapp / passt nicht, bei Bedarf mit Vorschlag für GPU-Layer und CPU-MoE.
-- **GGUF-Erkennung:** wählt die Chat-Vorlage anhand der Architektur vor, stellt bei Gemma den KV-Cache auf `f16` und zeigt die Sampling-Empfehlung des Modells.
-- **Mehrere llama.cpp-Builds:** weitere `llama*`-Ordner neben dem konfigurierten Build sind wählbar. Eigene Liste in `config.json`: `"llama_builds": {"Name": "/pfad/llama-server"}`.
-- **Laufende Server:** ein `llama-server`, den der Launcher nicht gestartet hat, wird erkannt und erst nach Rückfrage beendet.
-- **`server_host`:** Standard `0.0.0.0` (im LAN erreichbar, **ohne Passwort**). Nur lokal: `"server_host": "127.0.0.1"`.
-- **MCP Proxy:** ist er angehakt, lauscht `llama-server` immer nur lokal (`127.0.0.1`) und sperrt fremde Webseiten per CORS aus.
+**Measured** (v1.11.5, Linux, `strace`, short runs): the idle MCP server, memory, RAG and skills with the embedding model already present, and the launcher start made no internet connection; start page and chat requested nothing external. Not measured: `llama-server`, the browser tools (Chromium) and the Kokoro text-to-speech server.
 
 ---
 
@@ -164,18 +124,6 @@ Vollständige Liste → [V.I.N.C.E.N.T. MCP Server.md](<V.I.N.C.E.N.T. MCP Serve
 | **Execute-Whitelist** | `npx hyperframes`/`ffmpeg`/`ls`/`cat`/`mkdir` – kein freier Shell-Zugriff |
 | **Config extern** | `config.json` → Pfade, Ports, erlaubte Verzeichnisse (alle Skripte lesen zentral) |
 | **Portable Pfade** | `config.example.json` mit Platzhaltern → kopieren, anpassen, starten |
-
----
-
-## Privacy & Data Protection
-
-**EN** — Everything runs **100% locally** on your machine. No data ever leaves your computer. No API calls to OpenAI, Anthropic, or any cloud service. No telemetry, no tracking, no user accounts. The only optional external call is Tavily search (if you configure an API key) — everything else works fully offline.
-
-You own your models, your data, and your privacy. **Zero API costs. Zero subscriptions.**
-
-**DE** — Alles läuft **zu 100% lokal** auf deinem Rechner. Keine Daten verlassen jemals deinen Computer. Keine API-Calls an OpenAI, Anthropic oder andere Cloud-Dienste. Kein Telemetrie, kein Tracking, keine Benutzerkonten. Der einzige optionale externe Aufruf ist die Tavily-Suche (wenn du einen API-Key konfigurierst) — alles andere funktioniert komplett offline.
-
-Du behältst die Kontrolle über deine Modelle, deine Daten und deine Privatsphäre. **Keine API-Kosten. Keine Abos.**
 
 ---
 
