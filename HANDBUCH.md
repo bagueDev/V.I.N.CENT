@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.11.2
+> Stand: Dezember 2026 · Version 1.11.3
 
 ---
 
@@ -309,7 +309,7 @@ Das war's. Kein Docker, kein Kubernetes, kein 10‑Seiten‑Setup.
 | `start.sh` | Startet Launcher + MCP in zwei Terminal-Tabs. |
 | `config.json` | Lokale Konfiguration (Pfade, Ports, erlaubte Verzeichnisse). Nicht im Repo. |
 | `config.example.json` | Vorlage mit Platzhaltern → kopieren, anpassen, starten. |
-| `requirements.txt` | Python-Dependencies (u.a. `sentence-transformers` für Skills). |
+| `requirements.txt` | Python-Dependencies (u.a. `chromadb` für Gedächtnis, RAG und Skills). |
 | `browser_subprocess.py` | Playwright-Browser-Prozess (stdin/stdout). Wird vom MCP Server automatisch gestartet. |
 | `AGENTS.md` | KI-Assistenten-Konfiguration (File Writing Strategy, Regeln). |
 | `qwen_fixed.jinja` | Qwen Chat-Template ohne system-first-Prüfung (Fix für Claude Code CLI). |
@@ -430,8 +430,9 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.0 | 03.12.2026 | Oberfläche: aufklappbare Abschnitte, feste Aktionsleiste, Chat mit Stopp-Knopf und aufklappbarer Seitenleiste |
 | v1.11.1 | 03.12.2026 | MCP: `vincent_status` und `vincent://tools` richten sich nach den registrierten Tools; `list_memory` ohne Projekt-Abschnitte |
 | v1.11.2 | 03.12.2026 | Sicherheit: MCP Proxy nur lokal; Schreib-Tools abgesichert, Sicherungen mit Zeitstempel |
+| v1.11.3 | 03.12.2026 | `use_skill` nur bei exaktem Keyword, für alle Tools; ohne `torch`/`sentence-transformers` |
 
-> Stand: Dezember 2026 · Version 1.11.2
+> Stand: Dezember 2026 · Version 1.11.3
 
 ---
 
@@ -740,7 +741,7 @@ Das war's. Kein Docker, kein Kubernetes, kein 10‑Seiten‑Setup.
 | `start.sh` | Startet Launcher + MCP in zwei Terminal-Tabs. |
 | `config.json` | Lokale Konfiguration (Pfade, Ports, erlaubte Verzeichnisse). Nicht im Repo. |
 | `config.example.json` | Vorlage mit Platzhaltern → kopieren, anpassen, starten. |
-| `requirements.txt` | Python-Dependencies (u.a. `sentence-transformers` für Skills). |
+| `requirements.txt` | Python-Dependencies (u.a. `chromadb` für Gedächtnis, RAG und Skills). |
 | `browser_subprocess.py` | Playwright-Browser-Prozess (stdin/stdout). Wird vom MCP Server automatisch gestartet. |
 | `AGENTS.md` | KI-Assistenten-Konfiguration (File Writing Strategy, Regeln). |
 | `qwen_fixed.jinja` | Qwen Chat-Template ohne system-first-Prüfung (Fix für Claude Code CLI). |
@@ -861,6 +862,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.0 | 03.12.2026 | Oberfläche: aufklappbare Abschnitte, feste Aktionsleiste, Chat mit Stopp-Knopf und aufklappbarer Seitenleiste |
 | v1.11.1 | 03.12.2026 | MCP: `vincent_status` und `vincent://tools` richten sich nach den registrierten Tools; `list_memory` ohne Projekt-Abschnitte |
 | v1.11.2 | 03.12.2026 | Sicherheit: MCP Proxy nur lokal; Schreib-Tools abgesichert, Sicherungen mit Zeitstempel |
+| v1.11.3 | 03.12.2026 | `use_skill` nur bei exaktem Keyword, für alle Tools; ohne `torch`/`sentence-transformers` |
 
 ---
 

@@ -181,14 +181,12 @@ Du behältst die Kontrolle über deine Modelle, deine Daten und deine Privatsph�
 
 Install dependencies:
 ```bash
-# torch CPU-only installieren (spart ~4GB CUDA-Pakete)
-pip install torch --extra-index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 playwright install chromium
 crawl4ai-setup   # optional, for deep web scraping
 ```
 
-> `sentence-transformers` braucht `torch`. Ohne `--extra-index-url` werden ~4GB CUDA-Pakete mitinstalliert (unnötig für AMD/CPU). CPU-only torch (~200MB) reicht für Embeddings in ChromaDB.
+> `torch` wird nicht mehr gebraucht: die Embeddings erzeugt ChromaDB selbst (ONNX). Das Modell (~80 MB) lädt es beim ersten Gebrauch.
 
 ---
 

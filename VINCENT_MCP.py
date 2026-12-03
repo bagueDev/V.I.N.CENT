@@ -12,6 +12,7 @@ Der Server läuft standardmäßig auf http://127.0.0.1:8000/mcp
 import sys
 import os
 import shutil
+import inspect
 import uuid
 import io
 import warnings
@@ -1722,6 +1723,9 @@ def list_skills() -> str:
                 output.append(f"\n{i+1}. **{name}**")
                 output.append(f"   - ID: {skill_id}")
                 output.append(f"   - Tool: {tool}")
+                meta = (results.get('metadatas') or [])[i] or {}
+                if meta.get('keyword'):
+                    output.append(f"   - Keyword: {meta['keyword']}")
                 if keywords != 'N/A':
                     output.append(f"   - Keywords: {keywords}")
                 output.append(f"   - Erfolge: {success_count}")
@@ -1740,67 +1744,58 @@ def list_skills() -> str:
 @mcp.tool()
 @_recorded("use_skill")
 def use_skill(keyword: str) -> str:
-    """Führt einen Skill aus (anhand von Keyword)."""
+    """Führt einen gelernten Skill aus. Ausgeführt wird nur bei exaktem Keyword oder exakter ID
+    (siehe list_skills); sonst werden ähnliche Skills zur Auswahl genannt.
+    
+    Args:
+        keyword: Keyword oder ID des Skills, auch eine Beschreibung zum Suchen
+    """
     try:
         collection = _init_chroma_skills()
         if not collection:
             return "❌ ChromaDB nicht verfügbar"
         
-        from sentence_transformers import SentenceTransformer
-        model = SentenceTransformer('all-MiniLM-L6-v2')
-        q_embedding = model.encode(keyword).tolist()
+        wanted = keyword.strip().lower()
+        stored = collection.get(include=["documents", "metadatas"])
+        ids = stored.get("ids") or []
+        if not ids:
+            return "❌ Noch keine Skills gelernt."
+        skills = {i: (d, m or {}) for i, d, m in zip(ids, stored["documents"], stored["metadatas"])}
         
-        results = collection.query(
-            query_embeddings=[q_embedding],
-            n_results=1,
-            include=["documents", "metadatas"]
-        )
+        hits = [i for i in ids if i.lower() == wanted]
+        if not hits:
+            hits = [i for i in ids if str(skills[i][1].get("keyword", "")).strip().lower() == wanted]
         
-        if not results or not results.get('documents'):
-            return f"❌ Kein Skill gefunden für '{keyword}'"
+        if len(hits) != 1:
+            if not hits:
+                found = collection.query(query_texts=[keyword], n_results=min(3, len(ids)), include=[])
+                hits, intro = found["ids"][0], f"❓ Kein Skill heißt genau '{keyword}'. Ähnliche Skills:"
+            else:
+                intro = f"❓ Mehrere Skills heißen '{keyword}':"
+            lines = [intro]
+            for i in hits:
+                doc, meta = skills[i]
+                tool = json.loads(doc).get("tool") or meta.get("tools", "?")
+                lines.append(f"- {meta.get('keyword', '(ohne Keyword)')} -> {tool} (ID: {i})")
+            lines.append("Nichts ausgeführt. Zum Ausführen use_skill mit dem Keyword oder der ID aufrufen.")
+            return "\n".join(lines)
         
-        import json
-        # Fix: Handle both string and dict cases
-        raw_data = results['documents'][0][0]
-        if isinstance(raw_data, str):
-            skill_data = json.loads(raw_data)
-        else:
-            skill_data = raw_data
-        tool_name = skill_data.get('tool', '')
-        # Fix: Handle args that might already be a dict
-        raw_args = skill_data.get('args', '{}')
-        if isinstance(raw_args, str):
-            args = json.loads(raw_args)
-        else:
-            args = raw_args
+        skill_data = json.loads(skills[hits[0]][0])
+        tool_name = skill_data.get("tool", "")
+        if not tool_name:
+            return f"❌ Dieser Skill ist nur eine Beschreibung und nicht ausführbar: {skill_data.get('description', hits[0])}"
+        args = skill_data.get("args") or {}
+        if isinstance(args, str):
+            args = json.loads(args)
         
-        # Execute the tool based on tool_name
-        if tool_name == 'browser_open':
-            return browser_open(args.get('url', ''))
-        elif tool_name == 'youtube_trending':
-            return youtube_trending(args.get('language', ''), args.get('limit', 10))
-        elif tool_name == 'save_memory':
-            return save_memory(args.get('fact', ''), args.get('importance', 'normal'))
-        elif tool_name == 'browser_search_products':
-            return browser_search_products(args.get('query', ''), args.get('limit', 10))
-        elif tool_name == 'web_scrape':
-            return web_scrape(args.get('url', ''))
-        else:
-            # Try to call the tool dynamically
-            try:
-                import inspect
-                # Get all available functions
-                all_tools = {name: obj for name, obj in globals().items() 
-                            if callable(obj) and hasattr(obj, '_is_tool')}
-                if tool_name in all_tools:
-                    # Call with args
-                    if isinstance(args, dict):
-                        return all_tools[tool_name](**args)
-                    else:
-                        return all_tools[tool_name](args)
-            except:
-                pass
+        tool = mcp._tool_manager.get_tool(tool_name)
+        if tool is None or tool_name == "use_skill":
             return f"❌ Tool {tool_name} nicht unterstützt"
+        try:
+            inspect.signature(tool.fn).bind(**args)
+        except TypeError as e:
+            return f"❌ Die gespeicherten Argumente passen nicht zu {tool_name}: {e}"
+        return tool.fn(**args)
     except Exception as e:
         return f"❌ Fehler: {str(e)}"
 
@@ -3481,7 +3476,7 @@ def vincent_tools_resource() -> str:
         {"name": "search_memory", "description": "Erinnerungen durchsuchen", "icon": "🔎", "category": "memory"},
         {"name": "list_skills", "description": "Selbstgelernte Skills anzeigen", "icon": "🧠", "category": "system"},
         {"name": "learn_skill", "description": "Skill manuell trainieren", "icon": "🎓", "category": "system"},
-        {"name": "use_skill", "description": "Skill per Keyword ausführen", "icon": "⚡", "category": "system"},
+        {"name": "use_skill", "description": "Skill per exaktem Keyword ausführen", "icon": "⚡", "category": "system"},
         {"name": "show_tool_usage", "description": "Tool-Nutzung anzeigen", "icon": "📈", "category": "system"},
         {"name": "run_python", "description": "Führt Python-Code aus", "icon": "🐍", "category": "util"},
         {"name": "vincent_status", "description": "V.I.N.C.E.N.T. Status", "icon": "🤖", "category": "system"},

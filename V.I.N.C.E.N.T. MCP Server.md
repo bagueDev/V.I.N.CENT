@@ -65,7 +65,7 @@
 - **delete_memory** — Löscht einen spezifischen Erinnerungseintrag.
 - **list_skills** — Listet alle selbstgelernten Skills auf.
 - **learn_skill** — Trainiert V.I.N.C.E.N.T. manuell auf einen Tool-Aufruf.
-- **use_skill** — Führt einen gelernten Skill anhand seines Keywords aus.
+- **use_skill** — Führt einen gelernten Skill bei exaktem Keyword oder exakter ID aus, sonst nennt es ähnliche.
 - **show_tool_usage** — Zeigt Statistiken zur Tool-Nutzung.
 - **vincent_status** — Gibt den aktuellen Betriebszustand von V.I.N.C.E.N.T. zurück.
 - **create_diagram** — Generiert Mermaid-Diagramme (Architecture, Flowchart, etc.).

@@ -1,5 +1,17 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.11.3] – 2026-12-03 (Skills, schlankere Installation)
+
+### Geändert
+- **`use_skill` führt nur noch bei exaktem Keyword oder exakter ID aus.** Sonst nennt es bis zu drei ähnliche Skills. Vorher wurde immer der nächstliegende ausgeführt, auch wenn er nicht passte.
+- **`list_skills`** zeigt das Keyword an.
+- **Abhängigkeiten:** `sentence-transformers`, `transformers`, `triton` und `scikit-learn` sind aus `requirements.txt` gestrichen, `torch` wird nicht mehr gebraucht (rund 1,6 GB weniger). Die Embeddings erzeugt ChromaDB selbst mit demselben Modell. Bestehende Installationen funktionieren unverändert; die Pakete können mit `pip uninstall sentence-transformers transformers torch triton scikit-learn` entfernt werden.
+
+### Behoben
+- **`use_skill`** konnte nur fünf Tools ausführen, jetzt jedes registrierte. Passen die gespeicherten Argumente nicht, wird nichts ausgeführt.
+
+---
+
 ## [1.11.2] – 2026-12-03 (Sicherheit)
 
 ### Sicherheit
