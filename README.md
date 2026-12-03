@@ -16,7 +16,15 @@
 
 ---
 
-<img width="937" height="1290" alt="bagueDev Community Launcher" src="https://github.com/user-attachments/assets/e1d76322-2d50-42e8-80fe-7fea2143072f" />
+<p align="center"><img src="screenshots/launcher_start.png" alt="bagueDev Community Launcher" width="720"></p>
+
+| Speicher-Prognose: passt nicht / does not fit | Nach „Übernehmen“: passt / fits |
+|---|---|
+| <img src="screenshots/launcher_prognose_passt_nicht.png" alt="Speicher-Prognose: Modell passt nicht, mit Vorschlag" width="420"> | <img src="screenshots/launcher_prognose_passt.png" alt="Speicher-Prognose: Modell passt" width="420"> |
+
+| Einstellungen / settings | Chat |
+|---|---|
+| <img src="screenshots/launcher_einstellungen.png" alt="Einstellungen mit Build-Auswahl und GGUF-Erkennung" width="420"> | <img src="screenshots/launcher_chat.png" alt="Chat mit Token-Monitor und Sensoren" width="420"> |
 
 https://www.youtube.com/shorts/vFGOiC8peV8
 
