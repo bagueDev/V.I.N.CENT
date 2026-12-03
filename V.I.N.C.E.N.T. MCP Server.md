@@ -61,7 +61,7 @@
 
 - **save_memory** — Speichert eine Information dauerhaft im Langzeitgedächtnis.
 - **search_memory** — Suche in gespeicherten Erinnerungen (ohne geladene Projektdateien, dafür `search_rag`).
-- **list_memory** — Listet alle gespeicherten Erinnerungen.
+- **list_memory** — Listet die gespeicherten Erinnerungen (Projektdateien nur als Anzahl).
 - **delete_memory** — Löscht einen spezifischen Erinnerungseintrag.
 - **list_skills** — Listet alle selbstgelernten Skills auf.
 - **learn_skill** — Trainiert V.I.N.C.E.N.T. manuell auf einen Tool-Aufruf.

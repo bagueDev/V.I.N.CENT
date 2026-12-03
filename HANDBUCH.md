@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.11.0
+> Stand: Dezember 2026 · Version 1.11.1
 
 ---
 
@@ -428,8 +428,9 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.9.1 | 03.12.2026 | Launcher: Hänger von `llama-server` durch vollen Log-Puffer behoben; Liste der Modell-Verzeichnisse und Stopp-Knopf funktionieren wieder |
 | v1.10.0 | 03.12.2026 | Launcher: Speicher-Prognose, GGUF-Erkennung, Build-Auswahl, Erkennung fremder `llama-server`, `server_host` |
 | v1.11.0 | 03.12.2026 | Oberfläche: aufklappbare Abschnitte, feste Aktionsleiste, Chat mit Stopp-Knopf und aufklappbarer Seitenleiste |
+| v1.11.1 | 03.12.2026 | MCP: `vincent_status` und `vincent://tools` richten sich nach den registrierten Tools; `list_memory` ohne Projekt-Abschnitte |
 
-> Stand: Dezember 2026 · Version 1.11.0
+> Stand: Dezember 2026 · Version 1.11.1
 
 ---
 
@@ -857,6 +858,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.9.1 | 03.12.2026 | Launcher: Hänger von `llama-server` durch vollen Log-Puffer behoben; Liste der Modell-Verzeichnisse und Stopp-Knopf funktionieren wieder |
 | v1.10.0 | 03.12.2026 | Launcher: Speicher-Prognose, GGUF-Erkennung, Build-Auswahl, Erkennung fremder `llama-server`, `server_host` |
 | v1.11.0 | 03.12.2026 | Oberfläche: aufklappbare Abschnitte, feste Aktionsleiste, Chat mit Stopp-Knopf und aufklappbarer Seitenleiste |
+| v1.11.1 | 03.12.2026 | MCP: `vincent_status` und `vincent://tools` richten sich nach den registrierten Tools; `list_memory` ohne Projekt-Abschnitte |
 
 ---
 

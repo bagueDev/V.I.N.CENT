@@ -1,5 +1,14 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.11.1] – 2026-12-03 (MCP-Kleinigkeiten)
+
+### Behoben
+- **`vincent_status`** meldete fest 52 Tools und nannte ein nicht vorhandenes (`browser_snapshot`). Anzahl und Liste kommen jetzt aus den registrierten Tools.
+- **Resource `vincent://tools`:** 9 Tools fehlten (u. a. `grep`, `run_command`, `get_memory`), `browser_snapshot` gab es nicht. Die Liste richtet sich jetzt nach den registrierten Tools.
+- **`list_memory`** zeigt keine Projekt-Abschnitte aus dem RAG mehr, die Erinnerungen verdrängen konnten, sondern nur deren Anzahl.
+
+---
+
 ## [1.11.0] – 2026-12-03 (Oberfläche aus der Mac-Version)
 
 ### Neu

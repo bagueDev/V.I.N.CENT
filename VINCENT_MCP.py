@@ -2351,7 +2351,8 @@ def scan_folder(root_path: str = None, filepath: str = None, path: str = None, e
 
 @mcp.tool()
 def list_memory(limit: int = 50) -> str:
-    """Listet alle Erinnerungen mit IDs und Metadaten.
+    """Listet Erinnerungen mit IDs und Metadaten. Geladene Projektdateien stehen nicht
+    in der Liste, nur ihre Anzahl (Suche darin mit search_rag).
     
     Args:
         limit: Maximale Anzahl Ergebnisse (Standard: 50)
@@ -2361,26 +2362,23 @@ def list_memory(limit: int = 50) -> str:
         if collection is None:
             return "❌ Memory-Kollektion nicht verfügbar."
         
-        results = collection.get(include=["documents", "metadatas"], limit=limit)
+        results = collection.get(where={"source": {"$ne": "project"}},
+                                 include=["documents", "metadatas"], limit=max(1, limit))
         ids = results.get("ids", [])
         docs = results.get("documents", [])
         metas = results.get("metadatas", [])
-        
+        chunks = len(collection.get(where={"source": "project"}, include=[])["ids"])
+        hint = f"📄 Dazu {chunks} Projekt-Abschnitte im RAG (Suche mit search_rag)." if chunks else ""
+
         if not ids:
-            return "📭 Keine Erinnerungen gespeichert."
-        
+            return "📭 Keine Erinnerungen gespeichert." + (f"\n{hint}" if hint else "")
+
         output = [f"📚 **Erinnerungen ({len(ids)})**:\n"]
         for i, (mem_id, doc, meta) in enumerate(zip(ids, docs, metas), 1):
-            meta = meta or {}
-            if meta.get("source") == "project" and meta.get("file"):
-                try:
-                    rel = os.path.relpath(meta["file"], get_workspace_dir())
-                except:
-                    rel = os.path.basename(meta["file"])
-                output.append(f"{i}. 📄 [PROJECT FILE: {rel}] {doc[:100]}... (ID: {mem_id})")
-                continue
-            importance = meta.get("importance", "?")
+            importance = (meta or {}).get("importance", "?")
             output.append(f"{i}. **[{importance}]** {doc[:100]}... (ID: {mem_id})")
+        if hint:
+            output.append(f"\n{hint}")
 
         result = "\n".join(output)
         _record_tool_call("list_memory", {"limit": limit}, True, result[:100])
@@ -2445,28 +2443,11 @@ def delete_memory(memory_id: str) -> str:
 @_recorded("vincent_status")
 def vincent_status() -> str:
     """Gibt den Status von V.I.N.C.E.N.T. zurück."""
+    tools = [tool.name for tool in mcp._tool_manager.list_tools()]
     return json.dumps({
         "status": "online",
-        "tools_count": 52,
-        "available_tools": [
-            "read_file", "write_file", "append_to_file", "list_directory",
-            "search_files", "grep", "get_file_info", "create_directory",
-            "delete_file", "web_scrape", "deep_scrape", 
-            "browser_open", "browser_snapshot", "structured_snapshot", "auto_click", 
-            "browser_click", "browser_type", "browser_screenshot", "browser_navigate",
-            "browser_new_tab", "browser_switch_tab", "browser_close_tab", "browser_list_tabs",
-            "browser_wait_for", "browser_wait_for_load", "browser_search_products",
-            "list_skills", "use_skill", "learn_skill", "show_tool_usage",
-            "run_python", "vincent_status",
-            "youtube_trending", "github_trending", "hackernews_trending",
-            "google_trends", "reddit_trending", "weather", "imdb_search", "news_headlines",
-            "duckduckgo_search", "duckduckgo_images",
-            "tavily_search", "tavily_news", "tavily_deep_search",
-            "save_memory", "search_memory", "list_memory", "delete_memory",
-            "analyze_project", "analyze_code", "add_project_to_rag", "search_rag", "clear_project_rag",
-            "patch_file", "scan_folder",
-            "create_diagram"
-        ],
+        "tools_count": len(tools),
+        "available_tools": tools,
         "version": "3.1"
     }, indent=2)
 
@@ -3448,7 +3429,6 @@ def vincent_tools_resource() -> str:
         {"name": "web_scrape", "description": "Scraped Webseite mit crawl4ai (1 Seite)", "icon": "🕷️", "category": "web"},
         {"name": "deep_scrape", "description": "Deep Crawl (mehrere Seiten)", "icon": "🕸️", "category": "web"},
         {"name": "browser_open", "description": "URL im Browser öffnen", "icon": "🌍", "category": "web"},
-        {"name": "browser_snapshot", "description": "Seiten-Inhalt lesen", "icon": "📸", "category": "web"},
         {"name": "structured_snapshot", "description": "Strukturierte Clickable Elements", "icon": "🖱️", "category": "web"},
         {"name": "auto_click", "description": "Click mit Self-Healing", "icon": "👆", "category": "web"},
         {"name": "browser_click", "description": "Element klicken", "icon": "🔲", "category": "web"},
@@ -3485,7 +3465,22 @@ def vincent_tools_resource() -> str:
         {"name": "tavily_news", "description": "Nachrichten mit Tavily AI", "icon": "📰", "category": "trends"},
         {"name": "tavily_deep_search", "description": "Tiefe Suche mit Tavily", "icon": "🔍", "category": "search"},
         {"name": "browser_search_products", "description": "Amazon Produktsuche", "icon": "🛒", "category": "search"},
+        {"name": "grep", "description": "Dateiinhalte per Regex durchsuchen", "icon": "🔍", "category": "file"},
+        {"name": "run_command", "description": "Erlaubte Kommandos ausführen", "icon": "💻", "category": "system"},
+        {"name": "get_memory", "description": "Einzelne Erinnerung lesen", "icon": "📖", "category": "memory"},
+        {"name": "review_quarantine", "description": "Quarantäne anzeigen", "icon": "🚧", "category": "memory"},
+        {"name": "purge_memory", "description": "Erinnerungen gezielt löschen", "icon": "🧽", "category": "memory"},
+        {"name": "review_learned_patterns", "description": "Skill-Vorschläge anzeigen", "icon": "🧐", "category": "system"},
+        {"name": "approve_skill", "description": "Skill-Vorschlag bestätigen", "icon": "✅", "category": "system"},
+        {"name": "reject_skill", "description": "Skill-Vorschlag verwerfen", "icon": "🚫", "category": "system"},
+        {"name": "delete_skill", "description": "Gelernten Skill löschen", "icon": "🗑️", "category": "system"},
     ]
+    # Maßgeblich sind die registrierten Tools: Einträge ohne Tool fallen weg, neue Tools erscheinen trotzdem
+    registered = {tool.name: tool.description for tool in mcp._tool_manager.list_tools()}
+    tools = [t for t in tools if t["name"] in registered]
+    for name in registered.keys() - {t["name"] for t in tools}:
+        summary = (registered[name] or name).strip().splitlines()[0]
+        tools.append({"name": name, "description": summary, "icon": "🔧", "category": "system"})
     if not TAVILY_API_KEY:
         tools = [t for t in tools if not t["name"].startswith("tavily_")]
     return json.dumps(tools, indent=2)
