@@ -103,6 +103,7 @@ Three ways to interact with your model:
 
 ### Launcher-Funktionen / Launcher features
 
+- **Oberfläche / interface:** aufklappbare Abschnitte mit Zusammenfassung, feste Aktionsleiste; im Chat Stopp-Knopf und aufklappbare Seitenleiste.
 - **Speicher-Prognose / memory forecast:** Trockenlauf mit `llama-fit-params` aus dem gewählten Build: passt / knapp / passt nicht, bei Bedarf mit Vorschlag für GPU-Layer und CPU-MoE.
 - **GGUF-Erkennung:** wählt die Chat-Vorlage anhand der Architektur vor, stellt bei Gemma den KV-Cache auf `f16` und zeigt die Sampling-Empfehlung des Modells.
 - **Mehrere llama.cpp-Builds:** weitere `llama*`-Ordner neben dem konfigurierten Build sind wählbar. Eigene Liste in `config.json`: `"llama_builds": {"Name": "/pfad/llama-server"}`.

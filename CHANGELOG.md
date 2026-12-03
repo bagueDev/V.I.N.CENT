@@ -1,5 +1,19 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.11.0] – 2026-12-03 (Oberfläche aus der Mac-Version)
+
+### Neu
+- **Launcher:** aufklappbare Abschnitte mit Zusammenfassung im Kopf; Auf/Zu wird gemerkt.
+- **Feste Aktionsleiste** unten mit Status, Speicher-Prognose und den Knöpfen Starten, Stoppen, Chat, Llama.
+- Das Log klappt bei Fehlern und unerwartetem Serverende automatisch auf.
+- **Chat:** aufklappbare Seitenleiste mit Zusammenfassungen, **Stopp-Knopf** für die laufende Antwort (bisheriger Text bleibt), gewählte Stimme wird gemerkt.
+
+### Behoben
+- „Leeren“ bricht eine laufende Antwort und das Vorlesen mit ab.
+- Schmale Fenster: Chat und Verzeichniszeile brechen um, statt seitlich überzustehen.
+
+---
+
 ## [1.10.0] – 2026-12-03 (Elemente aus der Mac-Version)
 
 ### Neu

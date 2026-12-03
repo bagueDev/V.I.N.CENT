@@ -51,7 +51,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
@@ -739,6 +739,37 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   .modal-grid{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;font-size:.72rem;line-height:1.8;}
   .modal-grid .cat{color:var(--muted);white-space:nowrap;}
   .modal-grid .val{color:var(--text);}
+  /* Aufklappbare Abschnitte */
+  details.sec{padding:0;margin-bottom:10px;}
+  details.sec>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;
+                      padding:15px 22px;user-select:none;border-radius:10px;}
+  details.sec>summary::-webkit-details-marker{display:none;}
+  details.sec>summary::before{content:'▸';color:var(--muted);font-size:.75rem;transition:transform .15s;}
+  details.sec[open]>summary::before{transform:rotate(90deg);}
+  details.sec>summary:hover{background:rgba(255,255,255,.02);}
+  details.sec>summary:hover .section-title{color:var(--text);}
+  details.sec>summary .section-title{margin:0;flex-shrink:0;}
+  .sec-sum{flex:1;min-width:0;text-align:right;font-size:.7rem;color:var(--text);opacity:.7;
+           overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  details.sec[open] .sec-sum{opacity:.4;}
+  .sec-body{padding:2px 22px 20px;}
+  .sec-body>.options,.sec-body>.fit-box,.sec-body>.cmd-preview,.sec-body>.log{margin-top:0;}
+
+  .dir-add-row{flex-wrap:wrap;}
+  .dir-add-row .dir-input{min-width:160px;}
+
+  /* Aktionsleiste unten */
+  .action-bar{position:sticky;bottom:12px;z-index:50;width:100%;max-width:640px;margin-top:6px;
+              background:var(--surface);border:1px solid var(--border);border-radius:10px;
+              padding:12px 16px;box-shadow:0 10px 30px rgba(0,0,0,.7);}
+  .action-top{display:flex;align-items:center;gap:10px;min-width:0;}
+  .action-top .status-txt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
+  .action-bar .btn-row{margin-top:10px;flex-wrap:wrap;}
+  button.fit-pill{font-size:.68rem;font-weight:400;padding:3px 10px;border-radius:999px;border:1px solid var(--border);
+            background:var(--bg);color:var(--muted);white-space:nowrap;flex-shrink:0;}
+  button.fit-pill.ok{color:var(--green);border-color:rgba(0,229,160,.35);}
+  button.fit-pill.warn{color:#facc15;border-color:rgba(250,204,21,.4);}
+  button.fit-pill.fail{color:var(--accent);border-color:rgba(255,107,53,.4);}
 </style>
 </head>
 <body>
@@ -750,16 +781,18 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   <button class="btn-about" onclick="showAbout()" title="About">ℹ</button>
 </div>
 
-<!-- VERZEICHNISSE -->
-<div class="card">
-  <div class="section-title">Modell-Verzeichnisse</div>
+<!-- EINSTELLUNGEN -->
+<details class="card sec" data-key="dirs">
+  <summary><span class="section-title">Modell-Verzeichnisse</span><span class="sec-sum" id="sumDirs"></span></summary>
+  <div class="sec-body">
   <div class="dir-list" id="dirList"></div>
   <div class="dir-add-row">
     <input class="dir-input" id="dirInput" placeholder="/Pfad/zu/gguf/Ordner" />
     <button class="btn-browse" onclick="openBrowse(document.getElementById('dirInput').value.trim())">&#128193; Durchsuchen</button>
     <button class="btn-add" onclick="addDir()">+ Hinzufügen</button>
   </div>
-</div>
+  </div>
+</details>
 
 <!-- ORDNER-BROWSER (Overlay) -->
 <div class="browse-overlay" id="browseOverlay" onclick="if(event.target===this)closeBrowse()">
@@ -779,12 +812,18 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </div>
 
-<!-- MODELL PICKER -->
-<div class="card">
-  <div class="section-title">Modell wählen</div>
+<details class="card sec" data-key="model" open>
+  <summary><span class="section-title">Modell</span><span class="sec-sum" id="sumModel"></span></summary>
+  <div class="sec-body">
   <div class="model-list" id="modelList">
     <div class="no-models">Lade Modelle...</div>
   </div>
+  </div>
+</details>
+
+<details class="card sec" data-key="basis" open>
+  <summary><span class="section-title">Basis</span><span class="sec-sum" id="sumBasis"></span></summary>
+  <div class="sec-body">
   <div class="options">
     <div class="opt-group" style="grid-column:1/-1;" id="buildGroup">
       <div class="opt-label">llama.cpp-Build</div>
@@ -797,14 +836,6 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
     <div class="opt-group">
       <div class="opt-label">GPU Layers</div>
       <input class="opt-input" id="ngl" value="99" type="number">
-    </div>
-    <div class="opt-group">
-      <div class="opt-label">Port</div>
-      <input class="opt-input" id="port" value="8080" type="number">
-    </div>
-    <div class="opt-group">
-      <div class="opt-label">Threads</div>
-      <input class="opt-input" id="threads" value="6" type="number">
     </div>
     <div class="opt-group">
       <div class="opt-label">Cache K</div>
@@ -824,6 +855,37 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
         <option value="f16">f16</option>
       </select>
     </div>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
+      <input type="checkbox" id="flashAttn" checked style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);">Flash Attn</span>
+    </div>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;">
+      <input type="radio" name="chatTemplate" id="ctDefault" value="" checked style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);">Default</span>
+      <input type="radio" name="chatTemplate" id="ctQwen" value="qwen" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+      <span style="font-size:0.7rem;color:var(--muted);">Qwen CLI FIX</span>
+      <input type="radio" name="chatTemplate" id="ctGemma" value="gemma" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+      <span style="font-size:0.7rem;color:var(--muted);">Gemma CLI FIX</span>
+      <input type="radio" name="chatTemplate" id="ctGptoss" value="gptoss" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
+      <span style="font-size:0.7rem;color:var(--muted);">GPT-OSS FIX</span>
+    </div>
+    <div class="gguf-hint" id="ctHint" style="grid-column:1/-1;"></div>
+  </div>
+  </div>
+</details>
+
+<details class="card sec" data-key="adv">
+  <summary><span class="section-title">Erweitert</span><span class="sec-sum" id="sumAdv"></span></summary>
+  <div class="sec-body">
+  <div class="options">
+    <div class="opt-group">
+      <div class="opt-label">Port</div>
+      <input class="opt-input" id="port" value="8080" type="number">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Threads</div>
+      <input class="opt-input" id="threads" value="6" type="number">
+    </div>
     <div class="opt-group">
       <div class="opt-label">Batch</div>
       <input class="opt-input" id="batchSize" value="512" type="number" step="32">
@@ -837,10 +899,6 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="maxTokens" value="2048" type="number" step="512">
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
-      <input type="checkbox" id="flashAttn" checked style="width:16px;height:16px;cursor:pointer;">
-      <span style="font-size:0.7rem;color:var(--muted);">Flash Attn</span>
-    </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
       <input type="checkbox" id="mcpProxy" style="width:16px;height:16px;cursor:pointer;">
       <span style="font-size:0.7rem;color:var(--muted);">MCP Proxy</span>
     </div>
@@ -848,17 +906,23 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input type="checkbox" id="useJinja" checked style="width:16px;height:16px;cursor:pointer;">
       <span style="font-size:0.7rem;color:var(--muted);">Jinja</span>
     </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;">
-      <input type="radio" name="chatTemplate" id="ctDefault" value="" checked style="width:16px;height:16px;cursor:pointer;">
-      <span style="font-size:0.7rem;color:var(--muted);">Default</span>
-      <input type="radio" name="chatTemplate" id="ctQwen" value="qwen" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-      <span style="font-size:0.7rem;color:var(--muted);">Qwen CLI FIX</span>
-      <input type="radio" name="chatTemplate" id="ctGemma" value="gemma" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-      <span style="font-size:0.7rem;color:var(--muted);">Gemma CLI FIX</span>
-      <input type="radio" name="chatTemplate" id="ctGptoss" value="gptoss" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
-      <span style="font-size:0.7rem;color:var(--muted);">GPT-OSS FIX</span>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
+      <span style="font-size:0.7rem;color:var(--muted);">Reasoning-Format</span>
+      <select id="reasoning" style="width:90px;padding:4px 6px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.7rem;">
+        <option value="deepseek" selected>deepseek</option>
+        <option value="auto">auto</option>
+        <option value="deepseek-legacy">deepseek-legacy</option>
+        <option value="none">none</option>
+      </select>
     </div>
-    <div class="gguf-hint" id="ctHint" style="grid-column:1/-1;"></div>
+  </div>
+  </div>
+</details>
+
+<details class="card sec" data-key="spec">
+  <summary><span class="section-title">Speculative · MoE · Router</span><span class="sec-sum" id="sumSpec"></span></summary>
+  <div class="sec-body">
+  <div class="options">
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
       <div class="opt-label" style="margin:0;">Speculative Decoding</div>
       <select class="opt-input" id="specType" style="width:130px;padding:4px 6px;">
@@ -893,15 +957,14 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input class="opt-input" id="modelDraft" placeholder="oder eigener Pfad..." style="width:100%;">
       <div style="font-size:0.65rem;color:var(--muted);margin-top:4px;">MTP-Head (mtp-*.gguf) für draft-mtp · kleines LLM für draft · leer für ngram</div>
     </div>
-    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
-      <span style="font-size:0.7rem;color:var(--muted);">Reasoning-Format</span>
-      <select id="reasoning" style="width:90px;padding:4px 6px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.7rem;">
-        <option value="deepseek" selected>deepseek</option>
-        <option value="auto">auto</option>
-        <option value="deepseek-legacy">deepseek-legacy</option>
-        <option value="none">none</option>
-      </select>
-    </div>
+  </div>
+  </div>
+</details>
+
+<details class="card sec" data-key="sampling">
+  <summary><span class="section-title">Sampling</span><span class="sec-sum" id="sumSampling"></span></summary>
+  <div class="sec-body">
+  <div class="options">
     <div class="opt-group" style="grid-column:1/-1;margin-top:8px;">
       <div class="opt-label">Sampling</div>
       <select id="samplingPreset" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.8rem;">
@@ -938,25 +1001,43 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       </div>
     </div>
   </div>
+  </div>
+</details>
+
+<details class="card sec" data-key="fit" id="secFit" open>
+  <summary><span class="section-title">Speicher-Prognose</span><span class="sec-sum" id="sumFit"></span></summary>
+  <div class="sec-body">
   <div class="fit-box" id="fitBox"><span class="muted">Speicher-Prognose: Modell wählen …</span></div>
+  </div>
+</details>
+
+<details class="card sec" data-key="cmd">
+  <summary><span class="section-title">Befehl</span><span class="sec-sum" id="sumCmd"></span></summary>
+  <div class="sec-body">
   <div class="cmd-preview" id="cmdPreview">← Modell wählen</div>
+  </div>
+</details>
+
+<details class="card sec" data-key="log" id="secLog">
+  <summary><span class="section-title">Log</span><span class="sec-sum" id="sumLog"></span></summary>
+  <div class="sec-body">
+  <div class="log" id="log">Bereit.</div>
+  </div>
+</details>
+
+<div class="action-bar">
+  <div class="action-top">
+    <div class="dot" id="dot"></div>
+    <div class="status-txt" id="statusTxt">Server gestoppt</div>
+    <button type="button" class="fit-pill" id="fitPill" onclick="showFit()" title="Speicher-Prognose anzeigen">Prognose –</button>
+  </div>
   <div class="btn-row">
     <button class="btn-start" id="btnStart" onclick="startServer()" disabled>▶ Starten</button>
     <button class="btn-stop"  id="btnStop"  onclick="stopServer()"  disabled>■ Stoppen</button>
     <button class="btn-chat"  id="btnChat"  onclick="openChat()"    disabled>Chat →</button>
-    <button class="btn-llama"  id="btnLlama" onclick="openLlama()"  disabled>🦙 Llama</button>
-    <button class="btn-reload" onclick="loadModels()">⟳</button>
+    <button class="btn-llama" id="btnLlama" onclick="openLlama()"   disabled>🦙 Llama</button>
+    <button class="btn-reload" onclick="loadModels()" title="Modelle neu laden">⟳</button>
   </div>
-</div>
-
-<!-- STATUS -->
-<div class="card">
-  <div class="section-title">Status</div>
-  <div class="status-bar">
-    <div class="dot" id="dot"></div>
-    <div class="status-txt" id="statusTxt">Server gestoppt</div>
-  </div>
-  <div class="log" id="log">Bereit.</div>
 </div>
 
 <div class="dev-notes-bar">
@@ -1099,6 +1180,61 @@ document.addEventListener('DOMContentLoaded', () => {
   updateSamplingFields();
   loadMtpModels();
 });
+
+// ── Aufklappbare Abschnitte: Zustand merken, Zusammenfassung im Kopf ──
+document.querySelectorAll('details.sec[data-key]').forEach(d => {
+  try {
+    const saved = localStorage.getItem('sec:' + d.dataset.key);
+    if (saved !== null) d.open = saved === '1';
+  } catch {}
+  d.addEventListener('toggle', () => { try { localStorage.setItem('sec:' + d.dataset.key, d.open ? '1' : '0'); } catch {} });
+});
+
+function setSum(id, text) {
+  const el = document.getElementById(id);
+  if (el && el.textContent !== text) { el.textContent = text; el.title = text; }
+}
+
+function updateSummaries() {
+  const v = id => document.getElementById(id).value;
+  const c = id => document.getElementById(id).checked;
+  const opt = id => { const o = document.getElementById(id).selectedOptions[0]; return o ? o.textContent : ''; };
+  const dirs = document.querySelectorAll('#dirList .dir-item').length;
+  const count = document.querySelectorAll('#modelList .model-item').length;
+  setSum('sumDirs', dirs + ' Ordner' + (count ? ' · ' + count + ' Modelle' : ''));
+  setSum('sumModel', c('routerMode') ? 'Router-Modus (alle Modelle)'
+    : selectedModel ? selectedModel.name + ' · ' + selectedModel.size : 'kein Modell gewählt');
+  const ctx = parseInt(v('ctxSize')) || 0;
+  const ct = document.querySelector('input[name="chatTemplate"]:checked');
+  setSum('sumBasis', (ctx >= 1024 ? Math.round(ctx / 1024) + 'k' : ctx) + ' Kontext · Cache ' + v('cacheTypeK') + '/' +
+    v('cacheTypeV') + (ct && ct.value ? ' · ' + CT_LABELS[ct.value] : '') +
+    (document.getElementById('buildSel').options.length > 1 ? ' · ' + opt('buildSel') : ''));
+  setSum('sumAdv', v('threads') + ' Threads · Batch ' + v('batchSize') + '/' + v('ubatchSize') + ' · Port ' + v('port') +
+    (c('mcpProxy') ? ' · MCP' : ''));
+  const spec = [];
+  if (v('specType') !== 'none') spec.push(v('specType') + ' (' + v('specDraftNMax') + ')');
+  if (c('cpuMoe')) spec.push('CPU-MoE ' + v('nCpuMoe'));
+  if (c('routerMode')) spec.push('Router');
+  setSum('sumSpec', spec.length ? spec.join(' · ') : 'aus');
+  setSum('sumSampling', opt('samplingPreset'));
+  setSum('sumCmd', 'llama-server-Aufruf ansehen');
+  setSum('sumLog', document.getElementById('log').textContent.trim().split('\n').pop());
+}
+setInterval(updateSummaries, 700);
+document.addEventListener('change', updateSummaries);
+
+function setFitPill(status, text) {
+  const pill = document.getElementById('fitPill');
+  pill.className = 'fit-pill' + (status ? ' ' + status : '');
+  pill.textContent = text;
+  setSum('sumFit', text);
+}
+
+function showFit() {
+  const d = document.getElementById('secFit');
+  d.open = true;
+  d.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
 
 // ── Modelle ──────────────────────────────────────────────────
 async function loadModels() {
@@ -1250,24 +1386,27 @@ async function runFitCheck() {
   if (router || !selectedModel) {
     box.textContent = '';
     fitLine(box, router ? 'Speicher-Prognose: im Router-Modus nicht verfügbar' : 'Speicher-Prognose: Modell wählen …', 'muted');
+    setFitPill('', 'Prognose –');
     return;
   }
   const seq = fitSeq;
   box.textContent = '';
   fitLine(box, 'Speicher-Prognose wird berechnet …', 'muted');
+  setFitPill('', 'Prognose …');
   try {
     const d = await postJson('/api/fit-check', fitSettings());
     if (seq === fitSeq) renderFit(d);
   } catch {
-    if (seq === fitSeq) { box.textContent = ''; fitLine(box, 'Speicher-Prognose nicht möglich', 'muted'); }
+    if (seq === fitSeq) { box.textContent = ''; fitLine(box, 'Speicher-Prognose nicht möglich', 'muted'); setFitPill('', 'Prognose ?'); }
   }
 }
 
 function renderFit(d) {
   const box = document.getElementById('fitBox');
   box.textContent = '';
-  if (d.status === 'unknown') { fitLine(box, 'Speicher-Prognose: ' + d.error, 'muted'); return; }
+  if (d.status === 'unknown') { fitLine(box, 'Speicher-Prognose: ' + d.error, 'muted'); setFitPill('', 'Prognose ?'); return; }
   const label = {ok: '✓ Passt', warn: '⚠ Knapp', fail: '✕ Passt nicht'}[d.status];
+  setFitPill(d.status, label + (d.vram ? ' · ' + fitGb(d.vram.need_mb) + ' / ' + fitGb(d.vram.free_mb) : ''));
   fitLine(box, label + (d.notes.length ? ' – ' + d.notes.join(' · ') : ''), 'fit-status ' + d.status);
   const g = d.vram;
   if (g) {
@@ -1578,6 +1717,7 @@ function pollStatus() {
         showRunning(d);
       } else {
         setStatus('stopped', 'Server beendet – siehe Log');
+        document.getElementById('secLog').open = true;
         clearInterval(pollInterval);
         document.getElementById('btnStart').disabled = !(selectedModel || document.getElementById('routerMode').checked);
         document.getElementById('btnStop').disabled = true;
@@ -1607,6 +1747,8 @@ async function checkRunning() {
 }
 
 function setStatus(state, text) {
+  if (state === 'error') document.getElementById('secLog').open = true;
+  document.getElementById('statusTxt').title = text;
   const dot = document.getElementById('dot');
   const txt = document.getElementById('statusTxt');
   dot.className = 'dot' + (state === 'running' ? ' running' : state === 'error' ? ' error' : '');
@@ -1618,6 +1760,7 @@ function addLog(line) {
   const log = document.getElementById('log');
   log.textContent = (log.textContent + '\n' + line).split('\n').slice(-500).join('\n');
   log.scrollTop = log.scrollHeight;
+  updateSummaries();
 }
 
 function openChat() {
@@ -1690,7 +1833,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
   body {
     background: var(--bg);color: var(--text);font-family: var(--mono);
     height: 100vh;display: grid;
-    grid-template-rows: auto 1fr auto;grid-template-columns: 1fr 280px;
+    grid-template-rows: auto 1fr auto;grid-template-columns: minmax(0,1fr) 339px;
     grid-template-areas: "header header" "chat sidebar" "input sidebar";
     overflow: hidden;
   }
@@ -1731,8 +1874,27 @@ HTML_CHAT = r"""<!DOCTYPE html>
   button:active { transform: scale(.97); }
   button:disabled { opacity: .3;cursor: not-allowed; }
   .btn-clear { background: transparent;color: var(--muted);border: 1px solid var(--border);font-family: var(--mono);font-weight: 400;font-size: .75rem; }
-  aside { grid-area: sidebar;border-left: 1px solid var(--border);background: var(--surface);padding: 20px 16px;overflow-y: auto;display: flex;flex-direction: column;gap: 20px;scrollbar-width: thin;scrollbar-color: var(--border) transparent; }
+  aside { grid-area: sidebar;border-left: 1px solid var(--border);background: var(--surface);padding: 20px 16px;overflow-y: auto;display: flex;flex-direction: column;gap: 6px;scrollbar-width: thin;scrollbar-color: var(--border) transparent; }
   .section-title { font-family: var(--sans);font-size: .65rem;text-transform: uppercase;letter-spacing: .12em;color: var(--muted);margin-bottom: 10px; }
+  /* Aufklappbare Abschnitte in der Seitenleiste */
+  .side-sec { border: 1px solid var(--border);border-radius: 8px;background: var(--bg);flex-shrink: 0; }
+  .side-sec > summary { list-style: none;cursor: pointer;display: flex;align-items: center;gap: 8px;padding: 10px 12px;user-select: none; }
+  .side-sec > summary::-webkit-details-marker { display: none; }
+  .side-sec > summary::before { content: '▸';color: var(--muted);font-size: .7rem;transition: transform .15s; }
+  .side-sec[open] > summary::before { transform: rotate(90deg); }
+  .side-sec > summary .section-title { margin: 0;flex-shrink: 0; }
+  .side-sec > summary:hover .section-title { color: var(--text); }
+  .side-sum { flex: 1;min-width: 0;text-align: right;font-size: .65rem;color: var(--text);opacity: .7;overflow: hidden;text-overflow: ellipsis;white-space: nowrap; }
+  .side-sec[open] .side-sum { opacity: .35; }
+  .side-body { padding: 0 12px 12px; }
+  #sendBtn.stop { background: #ef4444;color: #fff; }
+  .input-area { flex-wrap: wrap; }
+  .input-area textarea { min-width: 220px; }
+  header .model-badge { min-width: 0; }
+  @media (max-width: 1150px) {
+    .input-area textarea { flex-basis: 100%; }
+    #sendBtn { margin-left: auto; }
+  }
   .stat-grid { display: grid;grid-template-columns: 1fr 1fr;gap: 8px; }
   .stat-card { background: var(--bg);border: 1px solid var(--border);border-radius: 6px;padding: 10px 12px; }
   .stat-label { font-size: .6rem;color: var(--muted);text-transform: uppercase;letter-spacing: .08em;margin-bottom: 4px; }
@@ -1811,14 +1973,15 @@ HTML_CHAT = r"""<!DOCTYPE html>
     <option value="DE Martin (m)">Martin (DE)</option>
     <option value="DE Victoria (w)">Victoria (DE)</option>
   </select>
-  <button id="sendBtn" onclick="sendMessage()" disabled>Senden</button>
+  <button id="sendBtn" onclick="sendOrStop()" disabled>Senden</button>
 </div>
 <audio id="ttsAudio" style="display:none;" controls></audio>
 <a id="ttsDl" class="btn-clear" style="display:none;" download="tts.wav">WAV</a>
 
 <aside>
-  <div>
-    <div class="section-title">Token Monitor</div>
+  <details class="side-sec" data-key="tokens" open>
+    <summary><span class="section-title">Token Monitor</span><span class="side-sum" id="sumTokens"></span></summary>
+    <div class="side-body">
     <div class="stat-grid">
       <div class="stat-card"><div class="stat-label">Tokens/s</div><div class="stat-value green" id="statTps">&#8212;</div></div>
       <div class="stat-card"><div class="stat-label">Gesamt</div><div class="stat-value orange" id="statTotal">0</div></div>
@@ -1833,23 +1996,12 @@ HTML_CHAT = r"""<!DOCTYPE html>
         <div class="token-bar"><div class="token-bar-fill" id="ctxBar"></div></div>
       </div>
     </div>
-  </div>
-
-  <div>
-    <div class="section-title">System Prompt</div>
-    <textarea class="sysprompt" id="sysprompt" placeholder="Optional: Rolle / Anweisung..."></textarea>
-  </div>
-
-  <div>
-    <div class="section-title">Continue.dev</div>
-    <div class="api-block">
-      <div class="api-url" id="apiUrl">&#8212;</div>
-      <div class="api-snippet" id="apiSnippet">Verbinde zuerst...</div>
     </div>
-  </div>
+  </details>
 
-  <div>
-    <div class="section-title">Sensoren</div>
+  <details class="side-sec" data-key="sensors" open>
+    <summary><span class="section-title">Sensoren</span><span class="side-sum" id="sumSensors"></span></summary>
+    <div class="side-body">
     <div class="sensor-grid" id="sensors">
       <div class="sensor-card"><div class="sensor-label">GPU</div><div class="sensor-value" id="senGpu">--</div></div>
       <div class="sensor-card"><div class="sensor-label">VRAM</div><div class="sensor-value" id="senJunc">--</div></div>
@@ -1858,10 +2010,29 @@ HTML_CHAT = r"""<!DOCTYPE html>
       <div class="sensor-card"><div class="sensor-label">CPU</div><div class="sensor-value" id="senCpu">--</div></div>
       <div class="sensor-card"><div class="sensor-label">Fan CPU</div><div class="sensor-value" id="senFanCpu">--</div></div>
     </div>
-  </div>
+    </div>
+  </details>
 
-  <div>
-    <div class="section-title">Dev Notes</div>
+  <details class="side-sec" data-key="sysprompt">
+    <summary><span class="section-title">System Prompt</span><span class="side-sum" id="sumSys"></span></summary>
+    <div class="side-body">
+    <textarea class="sysprompt" id="sysprompt" placeholder="Optional: Rolle / Anweisung..."></textarea>
+    </div>
+  </details>
+
+  <details class="side-sec" data-key="continue">
+    <summary><span class="section-title">Continue.dev</span><span class="side-sum" id="sumApi"></span></summary>
+    <div class="side-body">
+    <div class="api-block">
+      <div class="api-url" id="apiUrl">&#8212;</div>
+      <div class="api-snippet" id="apiSnippet">Verbinde zuerst...</div>
+    </div>
+    </div>
+  </details>
+
+  <details class="side-sec" data-key="devnotes">
+    <summary><span class="section-title">Dev Notes</span><span class="side-sum" id="sumDev"></span></summary>
+    <div class="side-body">
     <div class="dev-links">
       <a class="dev-link" href="https://github.com/bagueDev" target="_blank" rel="noopener">
         <svg class="dev-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
@@ -1872,10 +2043,37 @@ HTML_CHAT = r"""<!DOCTYPE html>
         <span>youtube.com/@bagueDev</span>
       </a>
     </div>
-  </div>
+    </div>
+  </details>
+
 </aside>
 
 <script>
+  // ── Seitenleiste: Auf/Zu merken, Zusammenfassung im Kopf ──
+  document.querySelectorAll('details.side-sec[data-key]').forEach(d => {
+    try {
+      const saved = localStorage.getItem('side:' + d.dataset.key);
+      if (saved !== null) d.open = saved === '1';
+    } catch {}
+    d.addEventListener('toggle', () => { try { localStorage.setItem('side:' + d.dataset.key, d.open ? '1' : '0'); } catch {} });
+  });
+  function sideSummaries() {
+    const t = id => document.getElementById(id).textContent.trim();
+    const set = (id, text) => { const el = document.getElementById(id); if (el.textContent !== text) { el.textContent = text; el.title = text; } };
+    const known = x => x && x !== '--' && x !== '\u2014';
+    set('sumTokens', (known(t('statTps')) ? t('statTps') + ' t/s \u00b7 ' : '') + t('ctxUsed'));
+    const parts = [];
+    if (known(t('senGpu'))) parts.push('GPU ' + t('senGpu'));
+    if (known(t('senCpu'))) parts.push('CPU ' + t('senCpu'));
+    if (known(t('senPpt'))) parts.push(t('senPpt'));
+    set('sumSensors', parts.join(' \u00b7 ') || '--');
+    const sp = document.getElementById('sysprompt').value.trim().replace(/\s+/g, ' ');
+    set('sumSys', sp || 'leer');
+    set('sumApi', known(t('apiUrl')) ? t('apiUrl').replace(/^https?:\/\//, '') : 'nicht verbunden');
+    set('sumDev', 'GitHub \u00b7 YouTube');
+  }
+  setInterval(sideSummaries, 1000);
+
   const params = new URLSearchParams(window.location.search);
   const SERVER_PORT = params.get('port') || 8080;
   const SERVER_URL  = 'http://localhost:' + SERVER_PORT;
@@ -1894,7 +2092,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
     inputEl.style.height = Math.min(inputEl.scrollHeight, 140) + 'px';
   });
   inputEl.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!sendBtn.disabled) sendMessage(); }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!sendBtn.disabled && !currentAbort) sendMessage(); }
   });
 
   async function connect() {
@@ -1929,10 +2127,28 @@ HTML_CHAT = r"""<!DOCTYPE html>
 
   function escHtml(t) { return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
+  let currentAbort = null;   // AbortController der laufenden Antwort
+  let chatEpoch = 0;         // erhöht sich beim Leeren, alte Antworten zählen dann nicht mehr
+
+  function setSendMode(streaming) {
+    sendBtn.textContent = streaming ? '■ Stopp' : 'Senden';
+    sendBtn.classList.toggle('stop', streaming);
+    sendBtn.title = streaming ? 'Antwort abbrechen' : '';
+  }
+
+  function sendOrStop() {
+    if (currentAbort) { currentAbort.abort(); stopSpeaking(); return; }
+    sendMessage();
+  }
+
   async function sendMessage() {
     const text = inputEl.value.trim();
-    if (!text || !isConnected) return;
-    inputEl.value = ''; inputEl.style.height = 'auto'; sendBtn.disabled = true;
+    if (!text || !isConnected || currentAbort) return;
+    inputEl.value = ''; inputEl.style.height = 'auto';
+    const abort = currentAbort = new AbortController();
+    const epoch = chatEpoch;
+    stopSpeaking();
+    setSendMode(true);
     messages.push({role: 'user', content: text});
 
     const uel = document.createElement('div'); uel.className = 'msg user';
@@ -2018,6 +2234,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
     try {
       const r = await fetch(SERVER_URL + '/v1/chat/completions', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
+        signal: abort.signal,
         body: JSON.stringify({
           model: 'local', 
           messages: apiMsgs, 
@@ -2082,9 +2299,28 @@ HTML_CHAT = r"""<!DOCTYPE html>
       document.getElementById('statCompletion').textContent = totalCompletionTokens;
     } catch(e) {
       clearInterval(timerInterval);
-      cur.remove(); ac.textContent = 'Fehler: ' + e.message;
+      cur.remove();
+      if (e.name !== 'AbortError') {
+        ac.textContent = 'Fehler: ' + e.message;
+      } else if (epoch === chatEpoch) {
+        // Abgebrochen: bisherigen Text behalten (llama-server stoppt, sobald die Verbindung zu ist)
+        const elapsed = (Date.now() - t0) / 1000;
+        totalElapsed += elapsed;
+        totalCompletionTokens += ct;
+        document.getElementById('statTime').textContent = elapsed.toFixed(1) + 's';
+        document.getElementById('statTimeTotal').textContent = totalElapsed.toFixed(1) + 's';
+        document.getElementById('statCompletion').textContent = totalCompletionTokens;
+        const note = document.createElement('div');
+        note.style.cssText = 'font-size:.7rem;color:var(--muted);margin-top:4px;';
+        note.textContent = '⏹ abgebrochen';
+        ac.appendChild(note);
+        if (response.trim()) messages.push({role: 'assistant', content: response});
+        else messages.pop();
+      }
     }
-    sendBtn.disabled = false; inputEl.focus();
+    currentAbort = null;
+    setSendMode(false);
+    sendBtn.disabled = !isConnected; inputEl.focus();
   }
 
   function ttsClean(s) {
@@ -2105,8 +2341,26 @@ HTML_CHAT = r"""<!DOCTYPE html>
     return out.length ? out : [s.slice(0, 2000)];
   }
 
+  let ttsRun = 0;   // erhöht sich bei Stopp oder neuem Vorlesen, alte Läufe brechen ab
+  function stopSpeaking() {
+    ttsRun++;
+    const audio = document.getElementById('ttsAudio');
+    audio.onended = null; audio.pause();
+  }
+
+  (function rememberVoice() {
+    const sel = document.getElementById('ttsVoice');
+    try {
+      const saved = localStorage.getItem('ttsVoice');
+      if ([...sel.options].some(o => o.value === saved)) sel.value = saved;
+    } catch {}
+    sel.addEventListener('change', () => { try { localStorage.setItem('ttsVoice', sel.value); } catch {} });
+  })();
+
   async function speakText(text) {
     const audio = document.getElementById('ttsAudio');
+    stopSpeaking();
+    const run = ttsRun;
     try {
       const clean = ttsClean(text);
       if (!clean) return;
@@ -2118,6 +2372,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
           body: JSON.stringify({text: chunk, voice})
         });
         const d = await r.json();
+        if (run !== ttsRun) return;
         if (!d.ok) { console.error('TTS:', d.error); return; }
         wavs.push(d.audio);
       }
@@ -2125,7 +2380,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
       let i = 0;
       audio.onended = () => {
         i++;
-        if (i < wavs.length) { audio.src = wavs[i]; audio.play().catch(e => console.error('TTS play:', e)); }
+        if (i < wavs.length && run === ttsRun) { audio.src = wavs[i]; audio.play().catch(e => console.error('TTS play:', e)); }
       };
       audio.src = wavs[0];
       await audio.play().catch(e => console.error('TTS play:', e));
@@ -2135,6 +2390,9 @@ HTML_CHAT = r"""<!DOCTYPE html>
   }
 
   function clearChat() {
+    chatEpoch++;
+    if (currentAbort) currentAbort.abort();
+    stopSpeaking();
     messages = []; totalPromptTokens = 0; totalCompletionTokens = 0; totalElapsed = 0;
     clearInterval(timerInterval);
     chatEl.innerHTML = '<div class="empty-state"><div class="big">&#9889;</div>Chat geleert.</div>';
