@@ -51,7 +51,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.11.3"
+VERSION = "1.11.4"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
@@ -2336,11 +2336,41 @@ HTML_CHAT = r"""<!DOCTYPE html>
     sendBtn.disabled = !isConnected; inputEl.focus();
   }
 
+  // Denkprozess entfernen, je nach Modell anders markiert
+  function ttsStripReasoning(s) {
+    // gpt-oss: nur der final-Kanal ist die Antwort
+    const final = s.lastIndexOf('<|channel|>final<|message|>');
+    if (final >= 0) s = s.slice(final + '<|channel|>final<|message|>'.length);
+    else s = s.replace(/<\|channel\|>(analysis|commentary)[\s\S]*?(<\|end\|>|<\|call\|>|$)/g, ' ');
+    // Gemma: <|channel>thought ... <channel|>
+    s = s.replace(/<\|channel>[\s\S]*?(<channel\|>|$)/g, ' ');
+    // <think>...</think>; in `Backticks` erwähnte Tags bleiben Text
+    s = s.replace(/(?<!`)<(think|thinking)>[\s\S]*?<\/\1>/gi, ' ');
+    s = s.replace(/^\s*<(think|thinking)>[\s\S]*$/i, ' ');          // abgeschnitten, nie geschlossen
+    return s.replace(/^[\s\S]*?(?<!`)<\/(think|thinking)>/i, ' ');   // öffnendes Tag stand schon im Prompt
+  }
+
   function ttsClean(s) {
-    return s.replace(/```[\s\S]*?```/g, ' ').replace(/`([^`]*)`/g, '$1')
+    return ttsStripReasoning(s)
+      .replace(/(```|~~~)[\s\S]*?(\1|$)/g, '\nCode im Chat.\n')     // auch nicht geschlossene Blöcke
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/<[^>]+>/g, ' ').replace(/<\|[^|]*\|>/g, ' ')
-      .replace(/[ \t]+/g, ' ').trim();
+      .replace(/\bhttps?:\/\/[^\s<>()]*[^\s<>().,;:!?]/g, 'Link')
+      .replace(/<\|[^|<>]*\|?>|<[^|<>]*\|>/g, ' ')                   // Steuer-Token
+      .replace(/(?<!`)<\/?[a-zA-Z][^<>]*>(?!`)/g, ' ')               // HTML-Tags, nicht "a < b"
+      .replace(/^[ \t]*([-*_])([ \t]*\1){2,}[ \t]*$/gm, '')          // Trennlinien
+      .replace(/^[ \t]*\|?[ \t:|-]*-{3,}[ \t:|-]*$/gm, '')           // Tabellen-Trennzeile
+      .replace(/^[ \t]*\|(.*)\|[ \t]*$/gm, (m, row) => row.split('|').map(c => c.trim()).filter(Boolean).join(', ') + '.')
+      .replace(/^[ \t]*(>[ \t]*)+/gm, '')                            // Zitate
+      .replace(/^[ \t]*(#{1,6}|[-*+•])[ \t]+(\[[ xX]\][ \t]+)?(.*?)[ \t#]*$/gm,   // Überschriften, Listen
+               (m, mark, box, text) => /[.!?:;,]$/.test(text) || !text ? text : text + '.')
+      .replace(/(\*\*|__|~~)(?=\S)([\s\S]*?\S)\1/g, '$2')
+      .replace(/(^|[^\p{L}\p{N}*])\*(?=[^\s*])([^*\n]*[^\s*])\*(?![\p{L}\p{N}*])/gu, '$1$2')
+      .replace(/(^|[^\p{L}\p{N}_])_(?=[^\s_])([^_\n]*[^\s_])_(?![\p{L}\p{N}_])/gu, '$1$2')   // snake_case bleibt
+      .replace(/\*\*|~~|`/g, '')
+      .replace(/(?![©®™])[\p{Extended_Pictographic}\p{Regional_Indicator}\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}️‍⃣]/gu, '')
+      .replace(/(^|\s)(?:[:;=]-?[()DPp]|:'\(|[xX]D|\^\^|<3)(?=$|\s|[.,!?])/gm, '$1')   // Text-Smileys
+      .replace(/[ \t]+/g, ' ').replace(/ +([.,!?])(?=\s|$)/g, '$1')
+      .replace(/ ?\n[ \n]*/g, '\n').trim();
   }
 
   function ttsChunks(s) {

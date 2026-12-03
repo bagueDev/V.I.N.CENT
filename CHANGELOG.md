@@ -1,5 +1,15 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.11.4] – 2026-12-03 (Vorlesen)
+
+### Behoben
+- **Vorlesen im Chat** liest den Denkprozess nicht mehr mit (`<think>`, Gemma- und gpt-oss-Markierungen, auch abgeschnitten).
+- Code-Blöcke, auch nicht geschlossene, werden durch „Code im Chat.“ ersetzt.
+- Emojis, Text-Smileys und Markdown-Zeichen (Überschriften, Listen, Fett/Kursiv, Tabellen, Zitate, Trennlinien) werden nicht mehr vorgelesen, Webadressen nur als „Link“.
+- Vergleiche wie `a < b > c` gehen nicht mehr als vermeintliche HTML-Tags verloren.
+
+---
+
 ## [1.11.3] – 2026-12-03 (Skills, schlankere Installation)
 
 ### Geändert

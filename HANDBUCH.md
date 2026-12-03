@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.11.3
+> Stand: Dezember 2026 · Version 1.11.4
 
 ---
 
@@ -431,8 +431,9 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.1 | 03.12.2026 | MCP: `vincent_status` und `vincent://tools` richten sich nach den registrierten Tools; `list_memory` ohne Projekt-Abschnitte |
 | v1.11.2 | 03.12.2026 | Sicherheit: MCP Proxy nur lokal; Schreib-Tools abgesichert, Sicherungen mit Zeitstempel |
 | v1.11.3 | 03.12.2026 | `use_skill` nur bei exaktem Keyword, für alle Tools; ohne `torch`/`sentence-transformers` |
+| v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
 
-> Stand: Dezember 2026 · Version 1.11.3
+> Stand: Dezember 2026 · Version 1.11.4
 
 ---
 
@@ -863,6 +864,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.1 | 03.12.2026 | MCP: `vincent_status` und `vincent://tools` richten sich nach den registrierten Tools; `list_memory` ohne Projekt-Abschnitte |
 | v1.11.2 | 03.12.2026 | Sicherheit: MCP Proxy nur lokal; Schreib-Tools abgesichert, Sicherungen mit Zeitstempel |
 | v1.11.3 | 03.12.2026 | `use_skill` nur bei exaktem Keyword, für alle Tools; ohne `torch`/`sentence-transformers` |
+| v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
 
 ---
 
