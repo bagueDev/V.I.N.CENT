@@ -101,6 +101,14 @@ Three ways to interact with your model:
 
 **DE** — Eine WebUI, die `llama.cpp` endlich bedienbar macht. Wähle ein Modell aus deinen Ordnern, setze Parameter mit der Maus (ctx, layers, threads, flash-attn, MTP, MCP proxy, Sampling-Presets), und starte. Während der Inference siehst du Live-Hardware-Daten: GPU-Temperatur, Junction-Temp, Lüfterdrehzahl, PPT-Leistung, CPU-Temp und Token-Durchsatz.
 
+### Launcher-Funktionen / Launcher features
+
+- **Speicher-Prognose / memory forecast:** Trockenlauf mit `llama-fit-params` aus dem gewählten Build: passt / knapp / passt nicht, bei Bedarf mit Vorschlag für GPU-Layer und CPU-MoE.
+- **GGUF-Erkennung:** wählt die Chat-Vorlage anhand der Architektur vor, stellt bei Gemma den KV-Cache auf `f16` und zeigt die Sampling-Empfehlung des Modells.
+- **Mehrere llama.cpp-Builds:** weitere `llama*`-Ordner neben dem konfigurierten Build sind wählbar. Eigene Liste in `config.json`: `"llama_builds": {"Name": "/pfad/llama-server"}`.
+- **Laufende Server:** ein `llama-server`, den der Launcher nicht gestartet hat, wird erkannt und erst nach Rückfrage beendet.
+- **`server_host`:** Standard `0.0.0.0` (im LAN erreichbar, **ohne Passwort**). Nur lokal: `"server_host": "127.0.0.1"`.
+
 ---
 
 ## V.I.N.C.E.N.T. MCP Server

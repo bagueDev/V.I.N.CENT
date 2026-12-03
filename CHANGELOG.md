@@ -1,5 +1,20 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.10.0] – 2026-12-03 (Elemente aus der Mac-Version)
+
+### Neu
+- **Speicher-Prognose vor dem Laden** mit `llama-fit-params`: Grafikspeicher und RAM, Ergebnis passt / knapp / passt nicht, bei Bedarf Vorschlag für GPU-Layer und CPU-MoE zum Übernehmen.
+- **GGUF-Erkennung:** Chat-Vorlage wird anhand der Architektur vorgewählt, bei Gemma der KV-Cache auf `f16` gestellt (änderbar), Sampling-Empfehlung des Modells angezeigt.
+- **llama.cpp-Build wählbar:** weitere `llama*`-Ordner neben dem konfigurierten Build, oder eigene Liste über `llama_builds` in `config.json`.
+- **Fremde und verwaiste `llama-server`** auf dem Port werden angezeigt und erst nach Rückfrage beendet.
+- **`server_host`** in `config.json` (Standard `0.0.0.0`).
+- Beim Neuladen der Seite wird ein laufender Server wieder als laufend angezeigt.
+
+### Geändert
+- Der Launcher bearbeitet Anfragen parallel, damit die Prognose die Statusanzeige nicht blockiert.
+
+---
+
 ## [1.9.1] – 2026-12-03 (Launcher-Fixes)
 
 ### Behoben

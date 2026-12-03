@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.9.1
+> Stand: Dezember 2026 · Version 1.10.0
 
 ---
 
@@ -426,8 +426,9 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.8.2 | 27.11.2026 | MCP: `run_python`-Sandbox gehärtet (`seccomp`-Filter gegen neue Namespaces, nur x86_64/ARM64), Ausgabe auch bei direktem Schreiben gekürzt. Details im `CHANGELOG.md`. |
 | v1.9.0 | 27.11.2026 | MCP: neues Tool `search_rag`; `add_project_to_rag` lädt bis 500.000 Zeichen je Datei und ersetzt geänderte Dateien; `search_memory` ohne Projektdateien. Details im `CHANGELOG.md`. |
 | v1.9.1 | 03.12.2026 | Launcher: Hänger von `llama-server` durch vollen Log-Puffer behoben; Liste der Modell-Verzeichnisse und Stopp-Knopf funktionieren wieder |
+| v1.10.0 | 03.12.2026 | Launcher: Speicher-Prognose, GGUF-Erkennung, Build-Auswahl, Erkennung fremder `llama-server`, `server_host` |
 
-> Stand: Dezember 2026 · Version 1.9.1
+> Stand: Dezember 2026 · Version 1.10.0
 
 ---
 
@@ -853,6 +854,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.8.2 | 27.11.2026 | MCP: `run_python`-Sandbox gehärtet (`seccomp`-Filter gegen neue Namespaces, nur x86_64/ARM64), Ausgabe auch bei direktem Schreiben gekürzt. Details im `CHANGELOG.md`. |
 | v1.9.0 | 27.11.2026 | MCP: neues Tool `search_rag`; `add_project_to_rag` lädt bis 500.000 Zeichen je Datei und ersetzt geänderte Dateien; `search_memory` ohne Projektdateien. Details im `CHANGELOG.md`. |
 | v1.9.1 | 03.12.2026 | Launcher: Hänger von `llama-server` durch vollen Log-Puffer behoben; Liste der Modell-Verzeichnisse und Stopp-Knopf funktionieren wieder |
+| v1.10.0 | 03.12.2026 | Launcher: Speicher-Prognose, GGUF-Erkennung, Build-Auswahl, Erkennung fremder `llama-server`, `server_host` |
 
 ---
 

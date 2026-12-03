@@ -11,10 +11,14 @@ import base64
 import http.server
 import json
 import os
+import re
 import shlex
+import signal
+import struct
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import webbrowser
 from collections import deque
@@ -31,6 +35,7 @@ def _load_config():
         "models_dir": os.path.join(LAUNCHER_DIR, "models"),
         "launcher_port": 9999,
         "server_port": 8080,
+        "server_host": "0.0.0.0",
     }
     try:
         with open(CONFIG_PATH) as f:
@@ -46,12 +51,13 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
 LAUNCHER_PORT = _cfg["launcher_port"]
 SERVER_PORT = _cfg["server_port"]
+SERVER_HOST = _cfg["server_host"]
 ALLOWED_ORIGINS = {
     "http://localhost:%d" % LAUNCHER_PORT,
     "http://127.0.0.1:%d" % LAUNCHER_PORT,
@@ -77,6 +83,8 @@ def _cors_headers(handler):
         handler.send_header("Vary", "Origin")
 
 server_process = None
+_current_model = ""
+proc_lock = threading.Lock()
 # Neue Logzeilen des laufenden llama-server, /api/status holt sie ab
 server_log = deque(maxlen=200)
 
@@ -101,6 +109,386 @@ def _stop_process(proc, timeout=10):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+# ── llama.cpp-Builds ─────────────────────────────────────────
+def _find_builds():
+    """Der Build aus config.json, dazu weitere llama*-Ordner daneben. "llama_builds":
+    {"Name": "/pfad/llama-server"} in config.json ersetzt die automatische Suche."""
+    server = os.path.expanduser(LLAMA_SERVER)
+    bindir = os.path.dirname(os.path.abspath(server))
+    own_build = bindir.endswith(os.path.join("build", "bin"))
+    root = os.path.dirname(os.path.dirname(bindir)) if own_build else bindir
+    manual = _cfg.get("llama_builds")
+    items = []
+    if isinstance(manual, dict):
+        items = [(str(k), os.path.expanduser(str(v))) for k, v in manual.items()]
+    if not any(os.path.isfile(v) for _, v in items):
+        items = [(os.path.basename(root) or "Standard", server)]
+        parent = os.path.dirname(root)
+        try:
+            names = sorted(os.listdir(parent), reverse=True)
+        except OSError:
+            names = []
+        for name in names:
+            if not name.lower().startswith("llama") or os.path.join(parent, name) == root:
+                continue
+            for cand in (os.path.join(parent, name, "build", "bin", "llama-server"),
+                         os.path.join(parent, name, "llama-server")):
+                if os.path.isfile(cand):
+                    items.append((name, cand))
+                    break
+    builds = []
+    for index, (name, path) in enumerate(items):
+        if not os.path.isfile(path):
+            continue
+        folder = os.path.dirname(os.path.abspath(path))
+        if folder.endswith(os.path.join("build", "bin")):
+            folder = os.path.dirname(os.path.dirname(folder))
+        if os.path.abspath(path) == os.path.abspath(server):
+            folder = LLAMA_CPP_DIR
+        builds.append({"name": name, "server": path, "root": folder})
+    return builds
+
+
+BUILDS = _find_builds()
+
+
+def _build_for(name):
+    for build in BUILDS:
+        if build["name"] == name:
+            return build
+    return BUILDS[0] if BUILDS else {"name": "", "server": LLAMA_SERVER, "root": LLAMA_CPP_DIR}
+
+
+# ── GGUF-Kopf ────────────────────────────────────────────────
+_GGUF_FIXED = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?",
+               10: "<Q", 11: "<q", 12: "<d"}
+_gguf_cache = {}
+
+
+def gguf_metadata(path):
+    """Einfache Werte aus dem GGUF-Kopf; Listen werden übersprungen. {} bei Fehlern."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return {}
+    if not os.path.isfile(path):
+        return {}
+    key = (path, st.st_mtime, st.st_size)
+    if key in _gguf_cache:
+        return _gguf_cache[key]
+
+    def rd(f, fmt):
+        size = struct.calcsize(fmt)
+        data = f.read(size)
+        if len(data) != size:
+            raise ValueError("GGUF-Kopf unvollständig")
+        return struct.unpack(fmt, data)[0]
+
+    def skip(f, n):
+        if n > st.st_size:
+            raise ValueError("GGUF-Länge unplausibel")
+        f.seek(n, 1)
+
+    def value(f, vtype, depth=0):
+        if vtype in _GGUF_FIXED:
+            return rd(f, _GGUF_FIXED[vtype])
+        if vtype == 8:
+            n = rd(f, "<Q")
+            if n > 1 << 16:
+                skip(f, n)
+                return None
+            return f.read(n).decode("utf-8", errors="replace")
+        if vtype == 9 and depth < 4:
+            etype, count = rd(f, "<I"), rd(f, "<Q")
+            if count > st.st_size:
+                raise ValueError("GGUF-Liste unplausibel")
+            if etype in _GGUF_FIXED:
+                skip(f, struct.calcsize(_GGUF_FIXED[etype]) * count)
+            elif etype == 8:
+                for _ in range(count):
+                    skip(f, rd(f, "<Q"))
+            else:
+                for _ in range(count):
+                    value(f, etype, depth + 1)
+            return None
+        raise ValueError("Unbekannter GGUF-Typ")
+
+    meta = {}
+    try:
+        with open(path, "rb", buffering=1 << 20) as f:
+            if f.read(4) != b"GGUF" or rd(f, "<I") < 2:
+                return {}
+            rd(f, "<Q")                                     # Anzahl Tensoren
+            for _ in range(min(rd(f, "<Q"), 4096)):
+                n = rd(f, "<Q")
+                if n > 1 << 16:
+                    raise ValueError("Schlüssel zu lang")
+                name = f.read(n).decode("utf-8", errors="replace")
+                v = value(f, rd(f, "<I"))
+                if v is not None:
+                    meta[name] = v
+    except (OSError, ValueError, struct.error):
+        return {}
+    _gguf_cache[key] = meta
+    return meta
+
+
+def template_for_arch(arch):
+    """Passende Fix-Vorlage zur Architektur, '' = Vorlage aus dem GGUF."""
+    if arch.startswith("gemma4"):
+        return "gemma"
+    if arch.startswith("qwen3"):
+        return "qwen"
+    if arch in ("gpt-oss", "gptoss"):
+        return "gptoss"
+    return ""
+
+
+def model_info(path):
+    meta = gguf_metadata(path)
+    arch = str(meta.get("general.architecture") or "").lower()
+    sampling = {}
+    for key, name in (("temp", "temp"), ("top_p", "top_p"), ("top_k", "top_k"),
+                      ("min_p", "min_p"), ("penalty_repeat", "repeat")):
+        v = meta.get("general.sampling." + key)
+        if isinstance(v, (int, float)):
+            sampling[name] = round(v, 3)
+    experts = meta.get(arch + ".expert_count")
+    return {"ok": bool(meta), "arch": arch, "template": template_for_arch(arch), "sampling": sampling,
+            "ctx_train": meta.get(arch + ".context_length"),
+            "experts": experts if isinstance(experts, int) and experts > 0 else None}
+
+
+# ── Speicher-Prognose (llama-fit-params) ─────────────────────
+FIT_TIMEOUT = 90
+FIT_MARGIN_MB = 1024        # Reserve wie llama.cpp (--fit-target)
+FIT_RAM_RESERVE_MB = 2048   # so viel RAM soll dem System bleiben
+_CACHE_TYPES = ("q4_0", "q5_0", "q8_0", "f16")
+_fit_lock = threading.Lock()
+_running_fit = None         # Einstellungen des selbst gestarteten Servers (None: Router oder keiner)
+_FIT_DEVICE_RE = re.compile(
+    r"\|\s+-\s+(?P<name>.+?)\s+\|\s*(?P<total>-?\d+)\s*=\s*(?P<free>-?\d+)\s*\+\s*\(\s*(?P<self>-?\d+)\s*="
+    r"\s*(?P<model>-?\d+)\s*\+\s*(?P<context>-?\d+)\s*\+\s*(?P<compute>-?\d+)\s*\)")
+_FIT_HOST_RE = re.compile(
+    r"\|\s+-\s+Host\s+\|\s*(?P<self>-?\d+)\s*=\s*(?P<model>-?\d+)\s*\+\s*(?P<context>-?\d+)\s*\+"
+    r"\s*(?P<compute>-?\d+)")
+
+
+def _fit_params(body):
+    """Prüft die Angaben aus der Oberfläche. ValueError bei Unsinn."""
+    model = str(body.get("model", ""))
+    if not model.lower().endswith(".gguf") or not os.path.isfile(model):
+        raise ValueError("Modelldatei nicht gefunden")
+    try:
+        p = {"build": _build_for(body.get("build", "")), "model": model,
+             "ctx": int(body.get("ctx_size", 4096)), "batch": int(body.get("batch_size", 512)),
+             "ubatch": int(body.get("ubatch_size", 64)), "ngl": int(body.get("ngl", 99)),
+             "n_cpu_moe": max(0, int(body.get("n_cpu_moe", 15))) if body.get("cpu_moe") else 0,
+             "flash": "on" if body.get("flash_attn", True) else "auto", "draft": ""}
+    except (TypeError, ValueError):
+        raise ValueError("Ungültige Zahl in den Einstellungen")
+    for key in ("cache_type_k", "cache_type_v"):
+        v = body.get(key, "q4_0")
+        if v not in _CACHE_TYPES:
+            raise ValueError("Unbekannter Cache-Typ")
+        p[key] = v
+    if body.get("spec_type", "none") != "none":
+        p["draft"] = str(body.get("model_draft", ""))
+    return p
+
+
+def _fit_command(binary, p):
+    return [binary, "-m", p["model"], "-c", str(p["ctx"]), "-ctk", p["cache_type_k"],
+            "-ctv", p["cache_type_v"], "-fa", p["flash"], "-b", str(p["batch"]), "-ub", str(p["ubatch"])]
+
+
+def _fit_breakdown(text):
+    """Erste Tabelle "memory breakdown" der Ausgabe = Prognose für genau diese Einstellungen."""
+    devices, host, started = [], None, False
+    for line in text.splitlines():
+        if "memory breakdown" in line:
+            if started:
+                break
+            started = True
+            continue
+        if not started:
+            continue
+        m = _FIT_HOST_RE.search(line)
+        if m:
+            host = {k: int(v) for k, v in m.groupdict().items()}
+            break
+        m = _FIT_DEVICE_RE.search(line)
+        if m:
+            d = m.groupdict()
+            devices.append({"name": d.pop("name"), **{k: int(v) for k, v in d.items()}})
+    if not devices and host is None:
+        return None
+    return {"devices": devices, "host": host or {"self": 0, "model": 0, "context": 0, "compute": 0}}
+
+
+def _fit_run(p):
+    """Ein Trockenlauf mit genau diesen Einstellungen: (Tabelle, Fehlertext, Draft in MB)."""
+    binary = os.path.join(os.path.dirname(os.path.realpath(p["build"]["server"])), "llama-fit-params")
+    if not os.path.isfile(binary):
+        return None, "llama-fit-params fehlt in diesem Build", 0
+    cmd = _fit_command(binary, p) + ["-ngl", str(p["ngl"]), "-v"]
+    if p["n_cpu_moe"]:
+        cmd += ["--n-cpu-moe", str(p["n_cpu_moe"])]
+    draft_mb = os.path.getsize(p["draft"]) // 1048576 if p["draft"] and os.path.isfile(p["draft"]) else 0
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=FIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, "Prognose dauerte zu lange", draft_mb
+    except OSError as e:
+        return None, "llama-fit-params nicht startbar: %s" % e, draft_mb
+    table = _fit_breakdown(r.stderr)
+    if table is None:
+        tail = (r.stderr.strip().splitlines() or [""])[-1]
+        return None, "Keine Prognose: " + tail[-200:], draft_mb
+    return table, "", draft_mb
+
+
+def _meminfo_mb(path, key):
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.startswith(key + ":"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def fit_check(p):
+    """Passt das Modell in VRAM und RAM? status: ok / warn / fail / unknown."""
+    with _fit_lock:
+        table, error, draft_mb = _fit_run(p)
+        if table is None:
+            return {"status": "unknown", "error": error}
+        proc, running = server_process, _running_fit
+        own = proc is not None and proc.poll() is None
+        notes, status, vram, own_vram = [], "ok", None, 0
+        devices = table["devices"]
+        if devices:
+            total = sum(d["total"] for d in devices)
+            free = sum(d["free"] for d in devices)
+            # Der eigene Server wird beim Start beendet: seinen geschätzten Bedarf wieder gutschreiben
+            if own and running:
+                old, _, old_draft = _fit_run(running)
+                if old:
+                    own_vram = sum(d["self"] for d in old["devices"]) + old_draft
+                    free = min(total, free + own_vram)
+            if (own and not own_vram) or (not own and foreign_llama_server(SERVER_PORT)):
+                notes.append("Ein laufender llama-server belegt Speicher, der hier als belegt zählt")
+            need = sum(d["self"] for d in devices) + draft_mb
+            vram = {"name": ", ".join(d["name"] for d in devices), "need_mb": need, "free_mb": free,
+                    "total_mb": total, "draft_mb": draft_mb, "own_mb": own_vram,
+                    "model_mb": sum(d["model"] for d in devices),
+                    "context_mb": sum(d["context"] for d in devices),
+                    "compute_mb": sum(d["compute"] for d in devices)}
+            if need > free:
+                status = "fail"
+                notes.insert(0, "Mehr als im Grafikspeicher frei ist")
+            elif free - need < FIT_MARGIN_MB:
+                status = "warn"
+                notes.insert(0, "Weniger als 1 GB Reserve im Grafikspeicher")
+        ram = None
+        available = _meminfo_mb("/proc/meminfo", "MemAvailable")
+        if available is not None:
+            if own:
+                available += _meminfo_mb("/proc/%d/status" % proc.pid, "RssAnon") or 0
+            need_ram = table["host"]["self"] + (0 if devices else draft_mb)
+            ram = {"need_mb": need_ram, "free_mb": available,
+                   "total_mb": _meminfo_mb("/proc/meminfo", "MemTotal")}
+            if need_ram > available:
+                status = "fail"
+                notes.append("Mehr als im Arbeitsspeicher verfügbar ist")
+            elif need_ram > available - FIT_RAM_RESERVE_MB:
+                status = "warn" if status == "ok" else status
+                notes.append("Wenig Arbeitsspeicher übrig")
+        res = {"status": status, "vram": vram, "ram": ram, "notes": notes, "suggestion": None}
+        if vram and vram["need_mb"] + FIT_MARGIN_MB > vram["free_mb"] and not own:
+            # llama.cpp selbst verteilen lassen: ohne -ngl, Reserve inklusive Draft-Modell
+            binary = os.path.join(os.path.dirname(os.path.realpath(p["build"]["server"])), "llama-fit-params")
+            try:
+                r = subprocess.run(_fit_command(binary, p) + ["--fit-target", str(FIT_MARGIN_MB + draft_mb)],
+                                   capture_output=True, text=True, errors="replace", timeout=FIT_TIMEOUT)
+                m = re.search(r"-ngl\s+(\d+)", r.stdout)
+                if r.returncode == 0 and m:
+                    layers = set(re.findall(r"blk\\\.(\d+)\\\.", r.stdout))
+                    res["suggestion"] = {"ngl": int(m.group(1)), "n_cpu_moe": len(layers) or None}
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        return res
+
+
+# ── llama-server, den dieser Launcher nicht gestartet hat ────
+def _listening_inodes(port):
+    inodes = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table) as f:
+                for line in f.readlines()[1:]:
+                    part = line.split()
+                    if part[3] == "0A" and int(part[1].rsplit(":", 1)[1], 16) == port:
+                        inodes.add("socket:[%s]" % part[9])
+        except (OSError, ValueError, IndexError):
+            pass
+    return inodes
+
+
+def foreign_llama_server(port):
+    """llama-server des eigenen Benutzers, der auf dem Port lauscht: {"pid", "model"} oder None."""
+    try:
+        inodes = _listening_inodes(int(port))
+    except (TypeError, ValueError):
+        return None
+    if not inodes:
+        return None
+    own = server_process.pid if server_process and server_process.poll() is None else None
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        if int(pid) == own:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                args = f.read().decode(errors="replace").split("\0")
+            if "llama-server" not in [os.path.basename(a) for a in args[:2]]:
+                continue
+            fds = "/proc/%s/fd" % pid
+            if not any(os.readlink(os.path.join(fds, fd)) in inodes for fd in os.listdir(fds)):
+                continue
+        except OSError:
+            continue
+        model = ""
+        for flag, v in zip(args, args[1:]):
+            if flag in ("-m", "--model"):
+                model = os.path.basename(v)
+            elif flag == "--models-dir":
+                model = "Router-Modus"
+        return {"pid": int(pid), "model": model}
+    return None
+
+
+def stop_foreign(port, timeout=10):
+    """Beendet den fremden llama-server auf dem Port. False, wenn er weiterläuft."""
+    found = foreign_llama_server(port)
+    if not found:
+        return True
+    try:
+        os.kill(found["pid"], signal.SIGTERM)
+        for _ in range(timeout * 10):
+            time.sleep(0.1)
+            if not foreign_llama_server(port):
+                return True
+        os.kill(found["pid"], signal.SIGKILL)
+        time.sleep(0.3)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    return not foreign_llama_server(port)
 
 
 # Verzeichnisliste: Basis aus config.json (models_dir als String oder Liste),
@@ -287,6 +675,20 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
              color:var(--text);font-family:var(--mono);font-size:0.8rem;
              padding:7px 10px;outline:none;transition:border-color .2s;width:100%;}
   .opt-input:focus{border-color:var(--accent);}
+  .gguf-hint{font-size:0.65rem;color:var(--muted);line-height:1.5;}
+  .gguf-hint:empty{display:none;}
+  .fit-box{font-size:0.7rem;line-height:1.7;background:var(--bg);border:1px solid var(--border);
+           border-radius:6px;padding:10px 12px;margin-top:12px;overflow-wrap:anywhere;}
+  .fit-box .muted{color:var(--muted);}
+  .fit-status{font-weight:700;}
+  .fit-status.ok{color:var(--green);}
+  .fit-status.warn{color:#facc15;}
+  .fit-status.fail{color:var(--accent);}
+  .fit-bar{height:5px;background:var(--border);border-radius:3px;overflow:hidden;margin:3px 0;}
+  .fit-bar div{height:100%;background:var(--green);}
+  .fit-bar.warn div{background:#facc15;}
+  .fit-bar.fail div{background:var(--accent);}
+  .fit-box button{padding:3px 10px;font-size:0.65rem;margin-left:8px;background:var(--green);color:#000;}
   .btn-row{display:flex;gap:8px;margin-top:16px;}
   button{border:none;border-radius:7px;padding:10px 20px;font-family:var(--sans);
          font-weight:700;font-size:0.8rem;cursor:pointer;
@@ -384,6 +786,10 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
     <div class="no-models">Lade Modelle...</div>
   </div>
   <div class="options">
+    <div class="opt-group" style="grid-column:1/-1;" id="buildGroup">
+      <div class="opt-label">llama.cpp-Build</div>
+      <select class="opt-input" id="buildSel" style="cursor:pointer;"></select>
+    </div>
     <div class="opt-group">
       <div class="opt-label">Kontext</div>
       <input class="opt-input" id="ctxSize" value="4096" type="number" step="512">
@@ -452,6 +858,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input type="radio" name="chatTemplate" id="ctGptoss" value="gptoss" style="width:16px;height:16px;cursor:pointer;margin-left:4px;">
       <span style="font-size:0.7rem;color:var(--muted);">GPT-OSS FIX</span>
     </div>
+    <div class="gguf-hint" id="ctHint" style="grid-column:1/-1;"></div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;flex-wrap:wrap;">
       <div class="opt-label" style="margin:0;">Speculative Decoding</div>
       <select class="opt-input" id="specType" style="width:130px;padding:4px 6px;">
@@ -498,13 +905,14 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
     <div class="opt-group" style="grid-column:1/-1;margin-top:8px;">
       <div class="opt-label">Sampling</div>
       <select id="samplingPreset" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid #333;background:#161618;color:#e4e4e7;font-size:.8rem;">
-        <option value="default">Default (llama.cpp-Standard)</option>
+        <option value="default" id="samplingDefaultOpt">Default (llama.cpp-Standard)</option>
         <option value="chat">Chat/Agent</option>
         <option value="creative">Creative</option>
         <option value="code">Code/Precise</option>
         <option value="custom">Custom</option>
       </select>
     </div>
+    <div class="gguf-hint" id="samplingHint" style="grid-column:1/-1;"></div>
     <div id="samplingCustom" style="display:none;grid-column:1/-1;">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
         <div class="opt-group">
@@ -530,6 +938,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       </div>
     </div>
   </div>
+  <div class="fit-box" id="fitBox"><span class="muted">Speicher-Prognose: Modell wählen …</span></div>
   <div class="cmd-preview" id="cmdPreview">← Modell wählen</div>
   <div class="btn-row">
     <button class="btn-start" id="btnStart" onclick="startServer()" disabled>▶ Starten</button>
@@ -756,8 +1165,162 @@ function selectModel(m, el) {
       updatePreview();
     }
   }).catch(() => {});
+  loadModelInfo(m);
   updatePreview();
+  scheduleFitCheck(400);
 }
+
+// ── Werte aus dem GGUF: Vorlage, Cache, Sampling-Empfehlung ──
+const CT_LABELS = {'': 'Default', qwen: 'Qwen CLI FIX', gemma: 'Gemma CLI FIX', gptoss: 'GPT-OSS FIX'};
+let cacheBeforeGemma = null;
+async function postJson(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  return r.json();
+}
+
+async function loadModelInfo(m) {
+  const ctHint = document.getElementById('ctHint');
+  const sHint = document.getElementById('samplingHint');
+  const defOpt = document.getElementById('samplingDefaultOpt');
+  ctHint.textContent = ''; sHint.textContent = '';
+  defOpt.textContent = 'Default (llama.cpp-Standard)';
+  try {
+    const d = await postJson('/api/model-info', {path: m.path});
+    if (!d.ok || selectedModel !== m) return;
+    const radio = document.querySelector('input[name="chatTemplate"][value="' + d.template + '"]');
+    if (radio) radio.checked = true;
+    const k = document.getElementById('cacheTypeK'), v = document.getElementById('cacheTypeV');
+    const gemma = d.arch.startsWith('gemma');
+    if (gemma) {
+      if (!cacheBeforeGemma) cacheBeforeGemma = [k.value, v.value];
+      k.value = v.value = 'f16';
+    } else if (cacheBeforeGemma) {
+      [k.value, v.value] = cacheBeforeGemma;
+      cacheBeforeGemma = null;
+    }
+    let info = 'GGUF: ' + (d.arch || '?');
+    if (d.experts) info += ' · MoE mit ' + d.experts + ' Experten';
+    if (d.ctx_train) info += ' · trainiert bis ' + Math.round(d.ctx_train / 1024) + 'k Kontext';
+    info += ' → Vorlage: ' + CT_LABELS[d.template];
+    if (gemma) info += ' · Cache auf f16 gestellt (empfohlen für Gemma)';
+    ctHint.textContent = info;
+    const parts = Object.entries(d.sampling).map(([n, x]) => n + ' ' + x);
+    if (parts.length) {
+      defOpt.textContent = 'Default (Empfehlung des Modells)';
+      sHint.textContent = 'Modell empfiehlt: ' + parts.join(' · ') + ' – gilt bei „Default“.';
+    }
+    updatePreview();
+    scheduleFitCheck(100);
+  } catch {}
+}
+
+// ── Speicher-Prognose (llama-fit-params) ─────────────────────
+let fitTimer = null, fitSeq = 0;
+function scheduleFitCheck(delay = 700) {
+  clearTimeout(fitTimer);
+  fitSeq++;
+  fitTimer = setTimeout(runFitCheck, delay);
+}
+
+function fitLine(box, text, cls) {
+  const d = document.createElement('div');
+  d.className = cls || '';
+  d.textContent = text;
+  box.appendChild(d);
+  return d;
+}
+
+function fitGb(mb) { return (mb / 1024).toFixed(1).replace('.', ',') + ' GB'; }
+
+function fitSettings() {
+  const v = id => document.getElementById(id).value;
+  const on = id => document.getElementById(id).checked;
+  return {
+    model: selectedModel.path, build: v('buildSel'), ctx_size: parseInt(v('ctxSize')), ngl: parseInt(v('ngl')),
+    cache_type_k: v('cacheTypeK'), cache_type_v: v('cacheTypeV'), flash_attn: on('flashAttn'),
+    batch_size: parseInt(v('batchSize')), ubatch_size: parseInt(v('ubatchSize')),
+    cpu_moe: on('cpuMoe'), n_cpu_moe: parseInt(v('nCpuMoe')),
+    spec_type: v('specType'), model_draft: v('modelDraft').trim(),
+  };
+}
+
+async function runFitCheck() {
+  const box = document.getElementById('fitBox');
+  const router = document.getElementById('routerMode').checked;
+  if (router || !selectedModel) {
+    box.textContent = '';
+    fitLine(box, router ? 'Speicher-Prognose: im Router-Modus nicht verfügbar' : 'Speicher-Prognose: Modell wählen …', 'muted');
+    return;
+  }
+  const seq = fitSeq;
+  box.textContent = '';
+  fitLine(box, 'Speicher-Prognose wird berechnet …', 'muted');
+  try {
+    const d = await postJson('/api/fit-check', fitSettings());
+    if (seq === fitSeq) renderFit(d);
+  } catch {
+    if (seq === fitSeq) { box.textContent = ''; fitLine(box, 'Speicher-Prognose nicht möglich', 'muted'); }
+  }
+}
+
+function renderFit(d) {
+  const box = document.getElementById('fitBox');
+  box.textContent = '';
+  if (d.status === 'unknown') { fitLine(box, 'Speicher-Prognose: ' + d.error, 'muted'); return; }
+  const label = {ok: '✓ Passt', warn: '⚠ Knapp', fail: '✕ Passt nicht'}[d.status];
+  fitLine(box, label + (d.notes.length ? ' – ' + d.notes.join(' · ') : ''), 'fit-status ' + d.status);
+  const g = d.vram;
+  if (g) {
+    fitLine(box, g.name + ': braucht ' + fitGb(g.need_mb) + ' · frei ' + fitGb(g.free_mb) + ' von ' + fitGb(g.total_mb));
+    const bar = fitLine(box, '', 'fit-bar ' + (g.need_mb > g.free_mb ? 'fail' : g.free_mb - g.need_mb < 1024 ? 'warn' : ''));
+    const fill = document.createElement('div');
+    fill.style.width = Math.min(100, Math.round(g.need_mb / g.total_mb * 100)) + '%';
+    bar.appendChild(fill);
+    fitLine(box, 'Modell ' + fitGb(g.model_mb) + ' · Kontext ' + fitGb(g.context_mb) + ' · Rechenpuffer ' + fitGb(g.compute_mb) +
+            (g.draft_mb ? ' · Draft ' + fitGb(g.draft_mb) : ''), 'muted');
+    if (g.own_mb) fitLine(box, 'Frei inklusive ca. ' + fitGb(g.own_mb) + ' vom laufenden Server (wird beim Start beendet)', 'muted');
+  } else {
+    fitLine(box, 'Keine GPU erkannt – alles im Arbeitsspeicher', 'muted');
+  }
+  if (d.ram) fitLine(box, 'RAM: braucht ' + fitGb(d.ram.need_mb) + ' · verfügbar ' + fitGb(d.ram.free_mb));
+  const sug = d.suggestion;
+  if (sug) {
+    const line = fitLine(box, 'Vorschlag von llama.cpp: GPU-Layer ' + sug.ngl +
+                         (sug.n_cpu_moe ? ', CPU-MoE ' + sug.n_cpu_moe : ''));
+    const btn = document.createElement('button');
+    btn.textContent = 'Übernehmen';
+    btn.onclick = () => {
+      document.getElementById('ngl').value = sug.ngl;
+      document.getElementById('cpuMoe').checked = !!sug.n_cpu_moe;
+      if (sug.n_cpu_moe) document.getElementById('nCpuMoe').value = sug.n_cpu_moe;
+      updatePreview();
+      scheduleFitCheck(0);
+    };
+    line.appendChild(btn);
+  }
+}
+
+['ctxSize','ngl','batchSize','ubatchSize','nCpuMoe','modelDraft'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => scheduleFitCheck(1000)));
+['cacheTypeK','cacheTypeV','flashAttn','cpuMoe','buildSel','specType','routerMode','modelDraftSelect'].forEach(id =>
+  document.getElementById(id).addEventListener('change', () => scheduleFitCheck()));
+['cacheTypeK','cacheTypeV'].forEach(id =>
+  document.getElementById(id).addEventListener('change', () => { cacheBeforeGemma = null; }));
+
+async function loadBuilds() {
+  const sel = document.getElementById('buildSel');
+  try {
+    const names = await (await fetch('/api/builds')).json();
+    names.forEach(n => sel.add(new Option(n, n)));
+    let saved = null;
+    try { saved = localStorage.getItem('build'); } catch {}
+    if (names.includes(saved)) sel.value = saved;
+    document.getElementById('buildGroup').style.display = names.length > 1 ? '' : 'none';
+  } catch {}
+}
+document.getElementById('buildSel').addEventListener('change', e => {
+  try { localStorage.setItem('build', e.target.value); } catch {}
+});
 
 const SAMPLING_PRESETS = {
   chat:     { t:0.70, r:1.10, k:40, p:0.90 },
@@ -930,6 +1493,7 @@ async function startServer() {
   addLog('Starte: ' + (routerMode ? 'Router-Modus' : selectedModel.name));
   const body = {
     router_mode: routerMode,
+    build: document.getElementById('buildSel').value,
     model: routerMode ? '' : selectedModel.path,
     models_dir: '',
     models_max: routerMode ? parseInt(document.getElementById('modelsMax').value) : 1,
@@ -962,18 +1526,20 @@ async function startServer() {
     sampling_extra: document.getElementById('samplingExtra').value.trim(),
   };
   try {
-    const r = await fetch('/api/start', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify(body)
-    });
-    const d = await r.json();
+    let d = await postJson('/api/start', body);
+    if (d.external && confirm(d.error + (d.external.model ? '\nModell: ' + d.external.model : '') +
+                              '\n\nDiesen Server beenden und neu starten?')) {
+      d = await postJson('/api/start', Object.assign({stop_external: true}, body));
+    }
     if (d.ok) {
       localStorage.setItem('ctxSize', body.ctx_size);
       localStorage.setItem('maxTokens', body.max_tokens);
       document.getElementById('btnStop').disabled = false;
       document.getElementById('btnChat').disabled = false;
       document.getElementById('btnLlama').disabled = false;
+      externalServer = false;
       pollStatus();
+      scheduleFitCheck(8000);
     } else {
       setStatus('error', 'Fehler: ' + d.error);
       document.getElementById('btnStart').disabled = false;
@@ -984,9 +1550,15 @@ async function startServer() {
   }
 }
 
+let externalServer = false;
+
 async function stopServer() {
-  await fetch('/api/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  if (externalServer && !confirm('Dieser llama-server wurde nicht von diesem Launcher gestartet.\nTrotzdem beenden?')) return;
+  const d = await postJson('/api/stop', {stop_external: externalServer});
+  if (!d.ok) { setStatus('error', 'Fehler: ' + d.error); return; }
+  externalServer = false;
   clearInterval(pollInterval);
+  scheduleFitCheck(1500);
   setStatus('stopped', 'Server gestoppt');
   addLog('Server gestoppt.');
   document.getElementById('btnStart').disabled = !(selectedModel || document.getElementById('routerMode').checked);
@@ -1003,7 +1575,7 @@ function pollStatus() {
       const d = await r.json();
       if (d.log_line) addLog(d.log_line);
       if (d.running) {
-        setStatus('running', 'Laeuft · Port ' + d.port + ' · ' + d.model);
+        showRunning(d);
       } else {
         setStatus('stopped', 'Server beendet – siehe Log');
         clearInterval(pollInterval);
@@ -1014,6 +1586,24 @@ function pollStatus() {
       }
     } catch {}
   }, 1500);
+}
+
+function showRunning(d) {
+  externalServer = d.external;
+  setStatus('running', (d.external ? 'Laeuft extern' : 'Laeuft') + ' · Port ' + d.port + ' · ' + d.model);
+  ['btnStop', 'btnChat', 'btnLlama'].forEach(id => document.getElementById(id).disabled = false);
+}
+
+// Beim Öffnen der Seite: läuft schon ein Server (eigener oder fremder)?
+async function checkRunning() {
+  try {
+    const d = await (await fetch('/api/status')).json();
+    if (!d.running) return;
+    document.getElementById('port').value = d.port;
+    showRunning(d);
+    if (d.log_line) addLog(d.log_line);
+    pollStatus();
+  } catch {}
 }
 
 function setStatus(state, text) {
@@ -1041,7 +1631,9 @@ function openLlama() {
 }
 
 loadDirs();
+loadBuilds();
 loadModels();
+checkRunning();
 
 function showAbout() { document.getElementById('aboutOverlay').classList.add('show'); }
 function hideAbout() { document.getElementById('aboutOverlay').classList.remove('show'); }
@@ -1877,16 +2469,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/dirs":
             self.send_json(models_dirs)
 
+        elif path == "/api/builds":
+            self.send_json([b["name"] for b in BUILDS])
+
         elif path == "/api/status":
             global server_process
-            running = server_process is not None and server_process.poll() is None
-            new_lines = []
-            while server_log:
-                new_lines.append(server_log.popleft())
+            with proc_lock:
+                running = server_process is not None and server_process.poll() is None
+                new_lines = []
+                while server_log:
+                    new_lines.append(server_log.popleft())
+            model = ""
+            if running:
+                model = "Router-Modus" if globals().get("_router_mode", False) else _current_model
+            foreign = None if running else foreign_llama_server(SERVER_PORT)
+            if foreign:
+                model = foreign["model"] or "llama-server"
             self.send_json({
-                "running": running,
+                "running": running or bool(foreign),
+                "external": bool(foreign),
                 "port": SERVER_PORT,
-                "model": "Router-Modus" if running and globals().get("_router_mode", False) else (Path(models_dirs[0]).name if running and models_dirs else ""),
+                "model": model,
                 "log_line": "\n".join(new_lines),
             })
 
@@ -1927,14 +2530,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
-        global server_process, server_log, SERVER_PORT, models_dirs
+        global server_process, server_log, SERVER_PORT, models_dirs, _running_fit, _current_model
 
         if self.path.startswith("/api/"):
             if not _is_origin_allowed(self):
                 self.send_json({"ok": False, "error": "Fremde Origin blockiert"}, 403)
                 return
             ctype = self.headers.get("Content-Type", "")
-            if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove"):
+            if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove",
+                                                         "/api/model-info", "/api/fit-check"):
                 self.send_json({"ok": False, "error": "Content-Type application/json erforderlich"}, 403)
                 return
 
@@ -1946,8 +2550,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/start":
-            _stop_process(server_process)
-            SERVER_PORT = body.get("port", 8080)
+            try:
+                port = int(body.get("port", 8080))
+            except (TypeError, ValueError):
+                self.send_json({"ok": False, "error": "Ungültiger Port"}, 400)
+                return
+            foreign = foreign_llama_server(port)
+            if foreign and not body.get("stop_external"):
+                self.send_json({"ok": False, "external": foreign,
+                                "error": "Auf Port %d läuft bereits ein llama-server (PID %d)" % (port, foreign["pid"])})
+                return
+            build = _build_for(body.get("build", ""))
+            with proc_lock:
+                _stop_process(server_process)
+            if foreign and not stop_foreign(port):
+                self.send_json({"ok": False, "error": "Der laufende llama-server ließ sich nicht beenden"})
+                return
+            SERVER_PORT = port
             cache_type_k = body.get("cache_type_k", "q4_0")
             cache_type_v = body.get("cache_type_v", "q4_0")
             flash_attn = body.get("flash_attn", True)
@@ -1997,7 +2616,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 models_max = body.get("models_max", 1)
                 models_preset = body.get("models_preset", "")
                 cmd = [
-                    LLAMA_SERVER,
+                    build["server"],
                     "--models-dir",   models_dir,
                     "--models-max",   str(models_max),
                 ]
@@ -2008,7 +2627,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "--ctx-size",     str(body.get("ctx_size", 4096)),
                     "--threads",      str(body.get("threads", 6)),
                     "--port",         str(SERVER_PORT),
-                    "--host",         "0.0.0.0",
+                    "--host",         SERVER_HOST,
                     "--cache-type-k", cache_type_k,
                     "--cache-type-v", cache_type_v,
                     "--batch-size",   str(batch_size),
@@ -2020,13 +2639,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     cmd += spec_flag
             else:
                 cmd = [
-                    LLAMA_SERVER,
+                    build["server"],
                     "-m",             body["model"],
                     "-ngl",           str(body.get("ngl", 99)),
                     "--ctx-size",     str(body.get("ctx_size", 4096)),
                     "--threads",      str(body.get("threads", 6)),
                     "--port",         str(SERVER_PORT),
-                    "--host",         "0.0.0.0",               
+                    "--host",         SERVER_HOST,
                     "--cache-type-k", cache_type_k,
                     "--cache-type-v", cache_type_v,
                     "--batch-size",   str(batch_size),
@@ -2088,20 +2707,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
             try:
-                server_process = subprocess.Popen(
-                    cmd, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE, cwd=LLAMA_CPP_DIR,
-                )
-                server_log = deque(maxlen=200)
+                with proc_lock:
+                    server_process = subprocess.Popen(
+                        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                        cwd=build["root"] if os.path.isdir(build["root"]) else None,
+                    )
+                    server_log = deque(maxlen=200)
                 threading.Thread(target=_drain_stderr, args=(server_process, server_log), daemon=True).start()
+                _current_model = "" if router_mode else os.path.basename(str(body.get("model", "")))
+                try:
+                    _running_fit = None if router_mode else _fit_params(body)
+                except ValueError:
+                    _running_fit = None
                 self.send_json({"ok": True})
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)}, 500)
 
         elif self.path == "/api/stop":
-            _stop_process(server_process)
+            with proc_lock:
+                own = server_process is not None and server_process.poll() is None
+                _stop_process(server_process)
             globals()["_router_mode"] = False
+            if not own and body.get("stop_external") and not stop_foreign(SERVER_PORT):
+                self.send_json({"ok": False, "error": "Der llama-server ließ sich nicht beenden"})
+                return
             self.send_json({"ok": True})
+
+        elif self.path == "/api/model-info":
+            path = str(body.get("path", ""))
+            self.send_json(model_info(path) if path.lower().endswith(".gguf") else {"ok": False})
+
+        elif self.path == "/api/fit-check":
+            try:
+                params = _fit_params(body)
+            except ValueError as e:
+                self.send_json({"status": "unknown", "error": str(e)})
+                return
+            self.send_json(fit_check(params))
 
         elif self.path == "/api/file-exists":
             p = body.get("path", "")
@@ -2152,10 +2794,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     print(f"bagueDev Community Launcher v{VERSION}  ->  http://localhost:{LAUNCHER_PORT}")
     print(f"Modelle: {', '.join(models_dirs)}")
-    print(f"llama-server: {LLAMA_SERVER}")
+    print("llama.cpp-Builds: " + (", ".join(b["name"] for b in BUILDS) or "keiner gefunden: " + LLAMA_SERVER))
+    print(f"llama-server lauscht auf {SERVER_HOST}" + ("  (im LAN erreichbar)" if SERVER_HOST == "0.0.0.0" else ""))
     print("Ctrl+C zum Beenden\n")
 
-    httpd = http.server.HTTPServer(("localhost", LAUNCHER_PORT), Handler)
+    httpd = http.server.ThreadingHTTPServer(("localhost", LAUNCHER_PORT), Handler)
 
     def open_browser():
         import time
