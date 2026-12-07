@@ -51,7 +51,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.11.5"
+VERSION = "1.11.6"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
@@ -1008,12 +1008,18 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
           <input class="opt-input" id="samplingTopP" value="0.95" type="number" step="0.05" min="0" max="1">
         </div>
       </div>
-      <div class="opt-group" style="margin-top:8px;">
-        <div class="opt-label">Extra Flags</div>
-        <input class="opt-input" id="samplingExtra" placeholder="--mirostat 0 --seed -1 --presence-penalty 0.1 …">
-      </div>
     </div>
   </div>
+  </div>
+</details>
+
+<details class="card sec" data-key="extra">
+  <summary><span class="section-title">Extra Flags</span><span class="sec-sum" id="sumExtra"></span></summary>
+  <div class="sec-body">
+    <div class="opt-group">
+      <div class="opt-label">Zusätzliche llama-server-Flags (werden ans Ende des Aufrufs gehängt)</div>
+      <input class="opt-input" id="extraFlags" placeholder="--rpc 192.168.1.20:50052 --seed 42 …" spellcheck="false" autocomplete="off">
+    </div>
   </div>
 </details>
 
@@ -1230,6 +1236,7 @@ function updateSummaries() {
   if (c('routerMode')) spec.push('Router');
   setSum('sumSpec', spec.length ? spec.join(' · ') : 'aus');
   setSum('sumSampling', opt('samplingPreset'));
+  setSum('sumExtra', v('extraFlags').trim() || 'keine');
   setSum('sumCmd', 'llama-server-Aufruf ansehen');
   setSum('sumLog', document.getElementById('log').textContent.trim().split('\n').pop());
 }
@@ -1499,10 +1506,7 @@ function getSamplingFlags() {
     const r = document.getElementById('samplingRepeat').value;
     const k = document.getElementById('samplingTopK').value;
     const p = document.getElementById('samplingTopP').value;
-    const extra = document.getElementById('samplingExtra').value.trim();
-    let f = ' --temp ' + t + ' --repeat-penalty ' + r + ' --top-k ' + k + ' --top-p ' + p;
-    if (extra) f += ' ' + extra;
-    return f;
+    return ' --temp ' + t + ' --repeat-penalty ' + r + ' --top-k ' + k + ' --top-p ' + p;
   }
   const v = SAMPLING_PRESETS[preset];
   return ' --temp ' + v.t + ' --repeat-penalty ' + v.r + ' --top-k ' + v.k + ' --top-p ' + v.p;
@@ -1560,6 +1564,8 @@ function updatePreview() {
       ' --batch-size ' + batch + ' --ubatch-size ' + ubatch +
       ' --n-predict ' + mt + fa + mcp + ctFlag + specFlags + moeFlags + getSamplingFlags() + reasoning;
   }
+  const extra = document.getElementById('extraFlags').value.trim();
+  if (extra) cmdStr += ' ' + extra.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   document.getElementById('cmdPreview').innerHTML = cmdStr;
 }
 
@@ -1632,7 +1638,11 @@ document.getElementById('modelDraft').addEventListener('input', () => {
   suggestSpecType();
   updatePreview();
 });
-['samplingTemp','samplingRepeat','samplingTopK','samplingTopP','samplingExtra'].forEach(id =>
+try { document.getElementById('extraFlags').value = localStorage.getItem('extraFlags') || ''; } catch {}
+document.getElementById('extraFlags').addEventListener('input', e => {
+  try { localStorage.setItem('extraFlags', e.target.value); } catch {}
+});
+['samplingTemp','samplingRepeat','samplingTopK','samplingTopP','extraFlags'].forEach(id =>
   document.getElementById(id).addEventListener('input', updatePreview)
 );
 
@@ -1675,7 +1685,7 @@ async function startServer() {
     sampling_repeat: parseFloat(document.getElementById('samplingRepeat').value),
     sampling_top_k: parseInt(document.getElementById('samplingTopK').value),
     sampling_top_p: parseFloat(document.getElementById('samplingTopP').value),
-    sampling_extra: document.getElementById('samplingExtra').value.trim(),
+    extra_flags: document.getElementById('extraFlags').value.trim(),
   };
   try {
     let d = await postJson('/api/start', body);
@@ -1694,6 +1704,7 @@ async function startServer() {
       scheduleFitCheck(8000);
     } else {
       setStatus('error', 'Fehler: ' + d.error);
+      addLog('Fehler: ' + d.error);
       document.getElementById('btnStart').disabled = false;
     }
   } catch(e) {
@@ -2856,6 +2867,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self.send_json({"ok": False, "error": "Ungültiger Port"}, 400)
                 return
+            try:
+                extra_flags = shlex.split(str(body.get("extra_flags", "")))
+            except ValueError:
+                self.send_json({"ok": False, "error": "Extra Flags: Anführungszeichen nicht geschlossen"}, 400)
+                return
             foreign = foreign_llama_server(port)
             if foreign and not body.get("stop_external"):
                 self.send_json({"ok": False, "external": foreign,
@@ -2974,9 +2990,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "--repeat-penalty", str(body.get("sampling_repeat", 1.00)),
                         "--top-k", str(body.get("sampling_top_k", 40)),
                         "--top-p", str(body.get("sampling_top_p", 0.95))]
-                extra = body.get("sampling_extra", "").strip()
-                if extra:
-                    cmd += shlex.split(extra)
             elif sampling_preset != "default":
                 _sp = {
                     "chat":     (0.70, 1.10, 40,  0.90),
@@ -3007,7 +3020,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 preset_path = os.path.join(LAUNCHER_DIR, "modelfile.ini")
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
-            cmd = lock_down_tools(cmd)
+            cmd += extra_flags           # am Ende: bei doppelten Flags gewinnt die eigene Angabe
+            cmd = lock_down_tools(cmd)   # danach, damit die Absicherung nicht überschrieben wird
             try:
                 with proc_lock:
                     server_process = subprocess.Popen(

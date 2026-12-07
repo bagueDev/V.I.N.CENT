@@ -120,7 +120,8 @@ Vollständige Liste → [V.I.N.C.E.N.T. MCP Server.md](<V.I.N.C.E.N.T. MCP Serve
 | **Session Persistence** | Chrome keeps logins across restarts |
 | **Jinja Templates** | `--jinja` only, no chat-template file juggling |
 | **Qwen/Gemma CLI Fix** | `qwen_fixed.jinja` + `gemma_fixed.jinja` für Claude Code CLI-Kompatibilität |
-| **Sampling-Presets** | Chat/Creative/Code-Presets + Custom-Modus mit Extra Flags |
+| **Sampling-Presets** | Chat/Creative/Code-Presets + Custom-Modus |
+| **Extra Flags** | beliebige weitere `llama-server`-Flags, bei jedem Preset |
 | **Execute-Whitelist** | `npx hyperframes`/`ffmpeg`/`ls`/`cat`/`mkdir` – kein freier Shell-Zugriff |
 | **Config extern** | `config.json` → Pfade, Ports, erlaubte Verzeichnisse (alle Skripte lesen zentral) |
 | **Portable Pfade** | `config.example.json` mit Platzhaltern → kopieren, anpassen, starten |

@@ -1,5 +1,17 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.11.6] – 2026-12-07 (Extra Flags)
+
+### Geändert
+- **„Extra Flags“ ist ein eigener Abschnitt** im Launcher und gilt bei jedem Sampling-Preset. Vorher erschien das Feld nur beim Preset „Custom“. Die Eingabe bleibt nach dem Neuladen erhalten.
+- Die Flags stehen am Ende des Aufrufs, bei doppelten Angaben gewinnen sie. Die Absicherung bei MCP-Proxy und Tool-Flags lässt sich damit nicht überschreiben. Die Speicher-Prognose berücksichtigt sie nicht.
+
+### Behoben
+- Ein nicht geschlossenes Anführungszeichen in den Extra Flags wird gemeldet, bevor ein laufender Server beendet wird.
+- Fehler beim Serverstart stehen jetzt auch im Protokoll.
+
+---
+
 ## [1.11.5] – 2026-12-03 (Zeitlimit beim Scrapen)
 
 ### Behoben

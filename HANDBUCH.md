@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.11.5
+> Stand: Dezember 2026 · Version 1.11.6
 
 ---
 
@@ -387,7 +387,9 @@ Der Launcher bietet vier Presets plus einen Custom-Modus für Sampling-Parameter
 | **Code/Precise** | 0.50 | 1.15 | 30 | 0.85 |
 | **Custom** | frei wählbar | frei wählbar | frei wählbar | frei wählbar |
 
-Bei «Custom» erscheinen vier Eingabefelder (Temp, Repeat, Top-K, Top-P) plus ein Textfeld **Extra Flags** für beliebige weitere llama.cpp-Parameter (`--mirostat`, `--seed`, `--presence-penalty`, …). Die Extra Flags werden via `shlex.split()` geparst.
+Bei «Custom» erscheinen vier Eingabefelder (Temp, Repeat, Top-K, Top-P).
+
+Der eigene Abschnitt **Extra Flags** nimmt beliebige weitere llama.cpp-Parameter auf (`--mirostat`, `--seed`, `--rpc`, …) und gilt bei jedem Preset. Sie stehen am Ende des Aufrufs, bei doppelten Angaben gewinnen sie; die Absicherung bei MCP-Proxy und Tool-Flags bleibt bestehen. Die Speicher-Prognose berücksichtigt sie nicht.
 
 Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Defaults des Servers.
 
@@ -412,8 +414,9 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.3 | 03.12.2026 | `use_skill` nur bei exaktem Keyword, für alle Tools; ohne `torch`/`sentence-transformers` |
 | v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
 | v1.11.5 | 03.12.2026 | MCP: Zeitlimit für `web_scrape` und `deep_scrape` |
+| v1.11.6 | 07.12.2026 | Launcher: Extra Flags als eigener Abschnitt |
 
-> Stand: Dezember 2026 · Version 1.11.5
+> Stand: Dezember 2026 · Version 1.11.6
 
 ---
 
@@ -800,7 +803,9 @@ Der Launcher bietet vier Presets plus einen Custom-Modus für Sampling-Parameter
 | **Code/Precise** | 0.50 | 1.15 | 30 | 0.85 |
 | **Custom** | frei wählbar | frei wählbar | frei wählbar | frei wählbar |
 
-Bei «Custom» erscheinen vier Eingabefelder (Temp, Repeat, Top-K, Top-P) plus ein Textfeld **Extra Flags** für beliebige weitere llama.cpp-Parameter (`--mirostat`, `--seed`, `--presence-penalty`, …). Die Extra Flags werden via `shlex.split()` geparst.
+Bei «Custom» erscheinen vier Eingabefelder (Temp, Repeat, Top-K, Top-P).
+
+Der eigene Abschnitt **Extra Flags** nimmt beliebige weitere llama.cpp-Parameter auf (`--mirostat`, `--seed`, `--rpc`, …) und gilt bei jedem Preset. Sie stehen am Ende des Aufrufs, bei doppelten Angaben gewinnen sie; die Absicherung bei MCP-Proxy und Tool-Flags bleibt bestehen. Die Speicher-Prognose berücksichtigt sie nicht.
 
 Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Defaults des Servers.
 
@@ -825,6 +830,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.3 | 03.12.2026 | `use_skill` nur bei exaktem Keyword, für alle Tools; ohne `torch`/`sentence-transformers` |
 | v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
 | v1.11.5 | 03.12.2026 | MCP: Zeitlimit für `web_scrape` und `deep_scrape` |
+| v1.11.6 | 07.12.2026 | Launcher: Extra Flags als eigener Abschnitt |
 
 ---
 
