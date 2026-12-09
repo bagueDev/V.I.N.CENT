@@ -51,6 +51,27 @@ python3 bagueDEV_Launcher.py
 
 ---
 
+## App (AppImage)
+
+Für Linux (x86_64) gibt es den Launcher auch als **AppImage**: eigenes Fenster, kein Browser, kein Python nötig. Beim ersten Start führt ein Assistent durch die Einrichtung und kann einen fertigen llama.cpp-Build laden. Selbst bauen:
+
+```bash
+bash packaging/build_appimage.sh   # Ergebnis: dist/VINCENT-<Version>-x86_64.AppImage
+```
+
+---
+
+## RPC-Verbund: Host und Helfer
+
+Mit llama.cpp-RPC lässt sich ein Modell auf mehrere Rechner verteilen. Oben im Launcher wählst du die **Rolle**:
+
+- **Helfer** startet `ggml-rpc-server` und stellt GPU und Speicher bereit (mit Adresse zum Kopieren, verbundenem Host und GPU-Werten).
+- **Host** trägt die Helfer als `host:port` ein („Helfer prüfen“ zeigt Erreichbarkeit und freien Speicher) und setzt `--rpc`, `--device` und `--tensor-split` beim Start. Die Standard-Verteilung füllt zuerst die eigene GPU.
+
+Alle Rechner brauchen denselben llama.cpp-Build. RPC hat weder Passwort noch Verschlüsselung, nur im eigenen Netz nutzen; ein Kabel ist deutlich besser als WLAN.
+
+---
+
 ## Lokal & Datenschutz / Local & Privacy
 
 **DE** — **Was auf deinem Rechner bleibt:** Sprachmodell (llama.cpp), Chat, Launcher, MCP-Server sowie Gedächtnis und Projekt-RAG (ChromaDB mit lokalem Embedding-Modell). Kein Konto, keine Cloud-KI, kein Abo.
@@ -121,6 +142,8 @@ Vollständige Liste → [V.I.N.C.E.N.T. MCP Server.md](<V.I.N.C.E.N.T. MCP Serve
 | **Jinja Templates** | `--jinja` only, no chat-template file juggling |
 | **Qwen/Gemma CLI Fix** | `qwen_fixed.jinja` + `gemma_fixed.jinja` für Claude Code CLI-Kompatibilität |
 | **Sampling-Presets** | Chat/Creative/Code-Presets + Custom-Modus |
+| **RPC-Verbund** | Rolle Host/Helfer: Modell über mehrere Rechner verteilen, Helfer prüfen, eigene GPU zuerst |
+| **AppImage** | eigenes Fenster mit Einrichtungsassistent (Linux x86_64) |
 | **Extra Flags** | beliebige weitere `llama-server`-Flags, bei jedem Preset |
 | **Execute-Whitelist** | `npx hyperframes`/`ffmpeg`/`ls`/`cat`/`mkdir` – kein freier Shell-Zugriff |
 | **Config extern** | `config.json` → Pfade, Ports, erlaubte Verzeichnisse (alle Skripte lesen zentral) |

@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.11.6
+> Stand: Dezember 2026 · Version 1.12.0
 
 ---
 
@@ -182,6 +182,10 @@ Das Toolkit passt zu dir, wenn du:
 
 Startet llama.cpp ohne Flag‑Hölle.
 Einfach Modell auswählen → starten → fertig.
+
+Als **AppImage** läuft er in einem eigenen Fenster (`packaging/build_appimage.sh`, Ergebnis in `dist/`). Beim ersten Start fragt ein Assistent nach `llama-server` und Modellordner.
+
+Mit der **Rolle Host/Helfer** lässt sich ein Modell über mehrere Rechner verteilen (llama.cpp RPC): Der Helfer stellt seine GPU per `ggml-rpc-server` bereit, der Host trägt die Helfer als `host:port` ein und startet wie gewohnt. Alle Rechner brauchen denselben Build, RPC hat kein Passwort (nur im eigenen Netz), ein Kabel ist besser als WLAN.
 
 ### Chat UI
 
@@ -415,8 +419,9 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
 | v1.11.5 | 03.12.2026 | MCP: Zeitlimit für `web_scrape` und `deep_scrape` |
 | v1.11.6 | 07.12.2026 | Launcher: Extra Flags als eigener Abschnitt |
+| v1.12.0 | 09.12.2026 | Launcher: AppImage mit Einrichtungsassistent, Rolle Host/Helfer (RPC-Verbund), CORS passend zum Build |
 
-> Stand: Dezember 2026 · Version 1.11.6
+> Stand: Dezember 2026 · Version 1.12.0
 
 ---
 
@@ -598,6 +603,10 @@ Das Toolkit passt zu dir, wenn du:
 
 Startet llama.cpp ohne Flag‑Hölle.
 Einfach Modell auswählen → starten → fertig.
+
+Als **AppImage** läuft er in einem eigenen Fenster (`packaging/build_appimage.sh`, Ergebnis in `dist/`). Beim ersten Start fragt ein Assistent nach `llama-server` und Modellordner.
+
+Mit der **Rolle Host/Helfer** lässt sich ein Modell über mehrere Rechner verteilen (llama.cpp RPC): Der Helfer stellt seine GPU per `ggml-rpc-server` bereit, der Host trägt die Helfer als `host:port` ein und startet wie gewohnt. Alle Rechner brauchen denselben Build, RPC hat kein Passwort (nur im eigenen Netz), ein Kabel ist besser als WLAN.
 
 ### Chat UI
 
@@ -831,6 +840,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
 | v1.11.5 | 03.12.2026 | MCP: Zeitlimit für `web_scrape` und `deep_scrape` |
 | v1.11.6 | 07.12.2026 | Launcher: Extra Flags als eigener Abschnitt |
+| v1.12.0 | 09.12.2026 | Launcher: AppImage mit Einrichtungsassistent, Rolle Host/Helfer (RPC-Verbund), CORS passend zum Build |
 
 ---
 

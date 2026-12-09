@@ -1,5 +1,28 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.12.0] – 2026-12-09 (App und RPC-Verbund)
+
+### Neu
+- **AppImage für Linux (x86_64):** Der Launcher läuft in einem eigenen Fenster, ohne Browser, ohne Python-Installation und ohne Terminal. Beim ersten Start führt ein **Einrichtungsassistent** durch die Wahl von `llama-server` und Modellordner. Er kann auch einen fertigen llama.cpp-Build (Vulkan oder CUDA, mit SHA-256-Prüfung) laden und einen Eintrag im Anwendungsmenü anlegen. Einstellungen liegen in `~/.config/vincent`, Daten in `~/.local/share/vincent`. Gebaut wird mit `packaging/build_appimage.sh`. Der Start aus dem Quellcode ändert sich nicht.
+- **Chat und Launcher bleiben in der App erhalten:** Der Chat liegt als Ebene über dem Launcher. Wer zurück zum Launcher wechselt, behält Verlauf und Eingabe. Modell, Cache-Typen, Kontext, CPU-MoE und weitere Werte merkt sich die App über den Neustart. Der Chat-Verlauf selbst wird beim Schließen der App nicht gespeichert.
+- **Rolle Host oder Helfer** (Schalter oben im Launcher), für llama.cpp-RPC über mehrere Rechner:
+  - **Helfer:** startet `ggml-rpc-server` mit Build, Port, „nur LAN-Adresse“ oder „alle Netzwerke“ und Cache. Die Adresse für den Host steht zum Kopieren oben. Angezeigt werden der verbundene Host, GPU-Last, VRAM, Leistung, Temperatur, Lüfter und Netzwerk-Durchsatz. Modell-, Sampling- und Chat-Bereiche sind in dieser Rolle ausgeblendet.
+  - **Host:** neuer Abschnitt **„RPC-Verbund“**. Helfer als `host:port` eintragen, „Helfer prüfen“ zeigt Erreichbarkeit und freien Speicher. Der Start setzt `--rpc` und `--device`, nicht erreichbare Helfer werden mit Meldung im Protokoll übersprungen. Die Befehlsvorschau und die Speicher-Prognose berücksichtigen die Helfer.
+  - **Verteilung „Eigene GPU zuerst“** (Standard): Die eigene GPU wird bis auf 1 GB Reserve gefüllt, nur der Rest geht an die Helfer (`--tensor-split` wird beim Start berechnet). Alternativ „nach freiem Speicher“ (llama.cpp-Standard).
+  - Host und Helfer beenden sich gegenseitig, weil sie sich denselben Grafikspeicher teilen.
+
+### Geändert
+- **`--cors-origins` passt zum Build.** Neuere llama.cpp-Builds (getestet mit b13043) erlauben mit `localhost` nur noch die eigene Adresse. Ohne Anpassung blieb der Chat des Launchers beim Build mit MCP Proxy mit einem 403 hängen. Der Launcher liest dafür die Hilfe des Builds und setzt die passende Liste.
+
+### Hinweise
+- RPC hat weder Passwort noch Verschlüsselung. Nur im eigenen Netz verwenden.
+- Alle Rechner im Verbund brauchen **denselben llama.cpp-Build**.
+- Ein Helfer bedient nur einen Host gleichzeitig. Ein Kabel ist deutlich besser als WLAN: Beim Laden gehen alle Modellteile über das Netz, beim Generieren zählt die Antwortzeit.
+- Modelle mit ungewöhnlichen Formaten oder Attention-Maßen (z. B. MXFP4) können auf dem Vulkan-Weg eines Helfers sehr langsam laufen. Gängige Quantisierungen wie `Q4_K_*` liefen im Test gut.
+- Die offiziellen CUDA-Builds von llama.cpp brauchen glibc 2.38 (Ubuntu 24.04 oder neuer). Auf älteren Systemen lädt der Assistent den Vulkan-Build.
+
+---
+
 ## [1.11.6] – 2026-12-07 (Extra Flags)
 
 ### Geändert
