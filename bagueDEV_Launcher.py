@@ -13,7 +13,12 @@ import json
 import os
 import re
 import shlex
+import tempfile
+import tarfile
+import shutil
+import hashlib
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -26,7 +31,11 @@ from pathlib import Path
 
 # ── Konfiguration aus config.json ────────────────────────────
 LAUNCHER_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(LAUNCHER_DIR, "config.json")
+# App-Modus (AppImage, siehe vincent_app.py): Programmordner ist schreibgeschützt
+APP_MODE = bool(os.environ.get("VINCENT_HOME"))
+CONFIG_DIR = os.environ.get("VINCENT_HOME") or LAUNCHER_DIR
+DATA_DIR = os.environ.get("VINCENT_DATA") or CONFIG_DIR
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
 def _load_config():
     defaults = {
@@ -37,11 +46,16 @@ def _load_config():
         "server_port": 8080,
         "server_host": "0.0.0.0",
     }
+    if APP_MODE:    # auf fremden Rechnern nicht ungefragt ins LAN; Einrichtung füllt den Rest
+        defaults.update({"llama_server": "", "llama_cpp_dir": DATA_DIR,
+                         "models_dir": os.path.join(DATA_DIR, "models"), "server_host": "127.0.0.1"})
     try:
         with open(CONFIG_PATH) as f:
             cfg = json.load(f)
             defaults.update(cfg)
     except FileNotFoundError:
+        if APP_MODE:
+            return defaults
         print(f"❌ config.json nicht gefunden unter: {CONFIG_PATH}")
         print("   ℹ️  Kopiere config.example.json nach config.json und passe die Pfade an.")
         sys.exit(1)
@@ -286,9 +300,11 @@ def _fit_params(body):
              "ctx": int(body.get("ctx_size", 4096)), "batch": int(body.get("batch_size", 512)),
              "ubatch": int(body.get("ubatch_size", 64)), "ngl": int(body.get("ngl", 99)),
              "n_cpu_moe": max(0, int(body.get("n_cpu_moe", 15))) if body.get("cpu_moe") else 0,
-             "flash": "on" if body.get("flash_attn", True) else "auto", "draft": ""}
+             "flash": "on" if body.get("flash_attn", True) else "auto", "draft": "",
+             "rpc": rpc_addresses(body.get("rpc_servers", [])), "dist": body.get("rpc_dist", "gpu")}
     except (TypeError, ValueError):
         raise ValueError("Ungültige Zahl in den Einstellungen")
+    p["devs"] = (local_devices(p["build"]) + ["RPC%d" % i for i in range(len(p["rpc"]))]) if p["rpc"] else []
     for key in ("cache_type_k", "cache_type_v"):
         v = body.get(key, "q4_0")
         if v not in _CACHE_TYPES:
@@ -299,9 +315,41 @@ def _fit_params(body):
     return p
 
 
-def _fit_command(binary, p):
-    return [binary, "-m", p["model"], "-c", str(p["ctx"]), "-ctk", p["cache_type_k"],
-            "-ctv", p["cache_type_v"], "-fa", p["flash"], "-b", str(p["batch"]), "-ub", str(p["ubatch"])]
+def _fit_command(binary, p, split=None):
+    cmd = [binary, "-m", p["model"], "-c", str(p["ctx"]), "-ctk", p["cache_type_k"],
+           "-ctv", p["cache_type_v"], "-fa", p["flash"], "-b", str(p["batch"]), "-ub", str(p["ubatch"])]
+    if p.get("rpc"):
+        cmd += ["--rpc", ",".join(p["rpc"]), "-dev", ",".join(p["devs"])]   # --rpc vor -dev, sonst fehlt RPC0
+        if split:
+            cmd += ["-ts", ",".join(str(x) for x in split)]
+    return cmd
+
+
+def gpu_first_split(binary, p):
+    """--tensor-split, das die eigene GPU zuerst füllt (bis auf FIT_MARGIN_MB Reserve) und nur den Rest
+    nach freiem Speicher auf die Helfer legt. llama.cpp verteilt sonst allein nach freiem Speicher, auch
+    wenn die eigene GPU deutlich schneller ist. Anteile in Prozent (eigene GPU zuerst) oder None."""
+    if not p.get("rpc") or p.get("dist", "gpu") != "gpu" or len(p["devs"]) != len(p["rpc"]) + 1:
+        return None
+    cmd = _fit_command(binary, p) + ["-ngl", str(p["ngl"]), "-fit", "off", "-v"]
+    if p["n_cpu_moe"]:
+        cmd += ["--n-cpu-moe", str(p["n_cpu_moe"])]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=FIT_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    table = _fit_breakdown(r.stderr)
+    if not table or len(table["devices"]) != len(p["devs"]):
+        return None
+    devs = table["devices"]
+    own, helpers = devs[0], devs[1:]
+    layered = sum(d["model"] + d["context"] for d in devs)
+    if layered <= 0:
+        return None
+    cap = min(own["total"], own["free"]) - FIT_MARGIN_MB - own["compute"]
+    f = max(0.0, min(1.0, cap / layered))
+    free = [max(d["free"], 1) for d in helpers]
+    return [round(f * 100, 1)] + [round((1 - f) * 100 * x / sum(free), 1) for x in free]
 
 
 def _fit_breakdown(text):
@@ -333,7 +381,7 @@ def _fit_run(p):
     binary = os.path.join(os.path.dirname(os.path.realpath(p["build"]["server"])), "llama-fit-params")
     if not os.path.isfile(binary):
         return None, "llama-fit-params fehlt in diesem Build", 0
-    cmd = _fit_command(binary, p) + ["-ngl", str(p["ngl"]), "-v"]
+    cmd = _fit_command(binary, p, gpu_first_split(binary, p)) + ["-ngl", str(p["ngl"]), "-v"]
     if p["n_cpu_moe"]:
         cmd += ["--n-cpu-moe", str(p["n_cpu_moe"])]
     draft_mb = os.path.getsize(p["draft"]) // 1048576 if p["draft"] and os.path.isfile(p["draft"]) else 0
@@ -424,6 +472,179 @@ def fit_check(p):
         return res
 
 
+# ── RPC: Helfer (ggml-rpc-server) und Host (--rpc) ────────────
+RPC_DEFAULT_PORT = 50052
+helper_process = None
+helper_log = deque(maxlen=200)
+_helper_info = {}
+_RPC_ADDR_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{1,5}$")
+_devices_cache = {}
+
+
+def rpc_server_binary(build):
+    """ggml-rpc-server aus demselben Build (liegt neben llama-server) oder None."""
+    bindir = os.path.dirname(os.path.realpath(build["server"]))
+    for name in ("ggml-rpc-server", "rpc-server"):
+        cand = os.path.join(bindir, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def rpc_addresses(raw):
+    """Liste "host:port" aus Text oder Liste; ohne Port gilt 50052. Ungültiges fällt weg."""
+    items = raw if isinstance(raw, list) else re.split(r"[\s,;]+", str(raw or ""))
+    out = []
+    for it in items:
+        it = str(it).strip()
+        if not it:
+            continue
+        if ":" not in it:
+            it += ":%d" % RPC_DEFAULT_PORT
+        if _RPC_ADDR_RE.match(it) and it not in out:
+            out.append(it)
+    return out
+
+
+def tcp_reachable(addr, timeout=2.0):
+    host, port = addr.rsplit(":", 1)
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def local_devices(build):
+    """Namen der eigenen GPUs des Builds (z. B. CUDA0), ohne RPC-Geräte. Pro Build gemerkt."""
+    key = build["server"]
+    if key not in _devices_cache:
+        try:
+            r = subprocess.run([build["server"], "--list-devices"], capture_output=True, text=True,
+                               errors="replace", timeout=30)
+            out = r.stdout + r.stderr
+        except (subprocess.TimeoutExpired, OSError):
+            return []
+        _devices_cache[key] = [m.group(1) for m in re.finditer(r"^\s+([A-Za-z]+\d+):\s", out, re.M)
+                               if not m.group(1).startswith("RPC")]
+    return _devices_cache[key]
+
+
+def rpc_check(servers, build):
+    """Erreichbarkeit und Speicher jedes Helfers (über llama-server --list-devices)."""
+    res = [{"addr": a, "ok": False, "total_mb": None, "free_mb": None, "name": "", "error": ""} for a in servers]
+    reachable = [r["addr"] for r in res if tcp_reachable(r["addr"])]
+    for r in res:
+        if r["addr"] not in reachable:
+            r["error"] = "nicht erreichbar"
+    if reachable:
+        try:
+            p = subprocess.run([build["server"], "--rpc", ",".join(reachable), "--list-devices"],
+                               capture_output=True, text=True, errors="replace", timeout=30)
+            out = p.stdout + p.stderr
+        except (subprocess.TimeoutExpired, OSError) as e:
+            out = ""
+            for r in res:
+                if r["addr"] in reachable:
+                    r["error"] = "keine Antwort (%s)" % type(e).__name__
+        for r in res:
+            if r["addr"] not in reachable or r["error"]:
+                continue
+            m = re.search(r"RPC\d+:\s*" + re.escape(r["addr"]) + r"\s*\((\d+) MiB,\s*(\d+) MiB free\)", out)
+            if m:
+                r.update(ok=True, total_mb=int(m.group(1)), free_mb=int(m.group(2)))
+            elif re.search(r"handshake failed for " + re.escape(r["addr"]), out):
+                r["error"] = "Port offen, aber kein Handshake – ggml-rpc-server auf dem Helfer neu starten"
+            else:
+                r["error"] = "antwortet nicht als RPC-Server (andere llama.cpp-Version?)"
+    return res
+
+
+def lan_info():
+    """(Schnittstelle, IPv4) der Standardroute; es wird kein Paket gesendet, nur die Route gewählt."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("192.0.2.1", 9))
+        ip = sock.getsockname()[0]
+    except OSError:
+        return None, None
+    finally:
+        sock.close()
+    try:
+        out = subprocess.run(["ip", "-4", "route", "get", "192.0.2.1"], capture_output=True, text=True,
+                             timeout=3).stdout
+        m = re.search(r"\bdev\s+(\S+)", out)
+        return (m.group(1) if m else None), ip
+    except (OSError, subprocess.TimeoutExpired):
+        return None, ip
+
+
+def is_wifi(iface):
+    return bool(iface) and os.path.isdir("/sys/class/net/%s/wireless" % iface)
+
+
+_net_prev = {}
+
+
+def net_rate(iface):
+    """Empfangen/Senden in KB/s seit dem letzten Aufruf (/proc/net/dev)."""
+    if not iface:
+        return None
+    try:
+        with open("/proc/net/dev") as fh:
+            for line in fh:
+                name, _, rest = line.partition(":")
+                if name.strip() == iface:
+                    cols = rest.split()
+                    rx, tx = int(cols[0]), int(cols[8])
+                    break
+            else:
+                return None
+    except (OSError, ValueError, IndexError):
+        return None
+    now = time.time()
+    prev = _net_prev.get(iface)
+    _net_prev[iface] = (now, rx, tx)
+    if not prev or now - prev[0] <= 0:
+        return {"rx_kbs": 0, "tx_kbs": 0}
+    dt = now - prev[0]
+    return {"rx_kbs": round((rx - prev[1]) / 1024 / dt), "tx_kbs": round((tx - prev[2]) / 1024 / dt)}
+
+
+def helper_peers(port):
+    """IP-Adressen der Hauptrechner, die gerade mit dem RPC-Helfer verbunden sind."""
+    try:
+        out = subprocess.run(["ss", "-tnH", "state", "established", "( sport = :%d )" % port],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    peers = []
+    for line in out.splitlines():
+        cols = line.split()
+        if len(cols) >= 4:
+            ip = cols[3].rsplit(":", 1)[0].strip("[]")
+            if ip not in peers:
+                peers.append(ip)
+    return peers
+
+
+def _drain_helper(proc):
+    try:
+        for raw in iter(lambda: proc.stderr.readline(65536), b""):
+            line = raw.decode(errors="replace").rstrip()
+            if line:
+                helper_log.append(line)
+                m = re.search(r"Starting RPC server (v[\d.]+)", line)
+                if m:
+                    _helper_info["protocol"] = m.group(1)
+    except (OSError, ValueError):
+        pass
+
+
+def helper_running():
+    return helper_process is not None and helper_process.poll() is None
+
+
 # ── llama-server, den dieser Launcher nicht gestartet hat ────
 def _listening_inodes(port):
     inodes = set()
@@ -443,13 +664,35 @@ def _listening_inodes(port):
 TOOL_FLAGS = ("--webui-mcp-proxy", "--ui-mcp-proxy", "--agent", "--tools")
 
 
+_cors_cache = {}
+
+
+def cors_origins(server):
+    """Wert für --cors-origins, mit dem Chat und Launcher auf den Server zugreifen dürfen.
+    Neuere Builds verstehen "localhost" als "nur die eigene Oberfläche" und brauchen eine Liste;
+    ältere kennen keine Liste, erlauben mit "localhost" aber jeden lokalen Port."""
+    try:
+        key = (server, os.stat(server).st_mtime)
+    except OSError:
+        return "localhost"
+    if key not in _cors_cache:
+        try:
+            r = subprocess.run([server, "--help"], capture_output=True, text=True, errors="replace", timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return "localhost"
+        _cors_cache[key] = "same-origin" in " ".join((r.stdout + r.stderr).split())
+    if not _cors_cache[key]:
+        return "localhost"
+    return "http://localhost:%d,http://127.0.0.1:%d" % (LAUNCHER_PORT, LAUNCHER_PORT)
+
+
 def lock_down_tools(cmd):
     """Mit Tool-Zugriff nur lokal lauschen und fremde Webseiten per CORS aussperren.
     Die Angaben stehen am Ende, weil bei llama-server die letzte gewinnt."""
     env = any(os.environ.get(name) for name in ("LLAMA_ARG_UI_MCP_PROXY", "LLAMA_ARG_WEBUI_MCP_PROXY"))
     if not env and not any(arg.split("=")[0] in TOOL_FLAGS for arg in cmd):
         return cmd
-    return cmd + ["--host", "127.0.0.1", "--cors-origins", "localhost"]
+    return cmd + ["--host", "127.0.0.1", "--cors-origins", cors_origins(cmd[0])]
 
 
 def foreign_llama_server(port):
@@ -513,7 +756,302 @@ for _d in DEFAULT_MODELS:
     else:
         print(f"⚠️  Modellverzeichnis nicht gefunden (übersprungen): {_d}")
 if not models_dirs:
-    models_dirs = [os.path.join(LAUNCHER_DIR, "models")]
+    models_dirs = [os.path.join(DATA_DIR, "models")]
+
+# ── Einrichtung (nur App-Modus) ──────────────────────────────
+LLAMA_RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8"
+# Variante -> Endungen der benötigten Dateien eines llama.cpp-Releases
+LLAMA_VARIANTS = {"vulkan": ["bin-ubuntu-vulkan-x64.tar.gz"],
+                  "cuda": ["bin-ubuntu-cuda-12.8-x64.tar.gz"]}
+_download = {"state": "idle", "msg": "", "done": 0, "total": 0, "server": ""}
+_download_lock = threading.Lock()
+
+
+def setup_needed():
+    return APP_MODE and not os.path.isfile(LLAMA_SERVER)
+
+
+def _glibc():
+    try:
+        return tuple(int(x) for x in os.confstr("CS_GNU_LIBC_VERSION").split()[1].split(".")[:2])
+    except (AttributeError, OSError, ValueError, IndexError):
+        return None
+
+
+def check_runs(server):
+    """Startet das Programm einmal kurz; ValueError, wenn es auf diesem Rechner nicht läuft."""
+    try:
+        r = subprocess.run([server, "--version"], capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError("llama-server lässt sich nicht starten: %s" % e)
+    if r.returncode != 0:
+        if "GLIBC" in r.stderr:
+            raise ValueError("Dieses llama.cpp braucht eine neuere Linux-Version (GLIBC)")
+        tail = (r.stderr.strip().splitlines() or ["Fehlercode %d" % r.returncode])[-1]
+        raise ValueError("llama-server lässt sich nicht starten: " + tail[-200:])
+
+
+def _server_in(path):
+    """Ausführbarer llama-server unter einer Datei- oder Ordnerangabe, sonst None."""
+    for cand in (path, os.path.join(path, "llama-server"), os.path.join(path, "build", "bin", "llama-server")):
+        if os.path.basename(cand) == "llama-server" and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def resolve_llama_server(path):
+    """Datei oder Ordner -> Pfad zu llama-server. ValueError nennt den geprüften Ort und Treffer darunter."""
+    text = str(path).strip().strip("'\"").strip()
+    if not text:
+        raise ValueError("Bitte den Ordner von llama.cpp angeben")
+    full = os.path.abspath(os.path.expanduser(text))
+    server = _server_in(full)
+    if server:
+        return server
+    try:
+        below = [os.path.join(full, n) for n in sorted(os.listdir(full), reverse=True)]
+    except OSError:
+        below = []
+    hits = [d for d in below if os.path.isdir(d) and _server_in(d)][:5]
+    message = "Kein ausführbarer llama-server unter: " + full
+    if hits:
+        message += "\nMeintest du einen dieser Ordner?\n" + "\n".join(hits)
+    elif not os.path.isabs(os.path.expanduser(text)):
+        message += "\nBitte den ganzen Pfad angeben (beginnt mit /)."
+    raise ValueError(message)
+
+
+def save_config(changes):
+    """Ändert einzelne Werte in config.json und übernimmt sie sofort."""
+    global _cfg, LLAMA_SERVER, LLAMA_CPP_DIR, BUILDS, SERVER_HOST
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    cfg.update(changes)
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, CONFIG_PATH)
+    _cfg = _load_config()
+    LLAMA_SERVER, LLAMA_CPP_DIR, SERVER_HOST = _cfg["llama_server"], _cfg["llama_cpp_dir"], _cfg["server_host"]
+    BUILDS = _find_builds()
+
+
+def apply_setup(server_path, models_path):
+    server = resolve_llama_server(server_path)
+    check_runs(server)
+    models = os.path.abspath(os.path.expanduser(str(models_path).strip() or "/nirgends"))
+    if not os.path.isdir(models):
+        raise ValueError("Modellordner nicht gefunden")
+    bindir = os.path.dirname(server)
+    root = os.path.dirname(os.path.dirname(bindir)) if bindir.endswith(os.path.join("build", "bin")) else bindir
+    keep = [d for d in models_dirs if d != models and os.path.isdir(d) and not d.startswith(DATA_DIR)]
+    models_dirs[:] = [models] + keep
+    save_config({"llama_server": server, "llama_cpp_dir": root, "models_dir": list(models_dirs)})
+
+
+def install_menu_entry():
+    """AppImage mit Icon ins Anwendungsmenü des Benutzers eintragen."""
+    appimage = os.environ.get("APPIMAGE", "")
+    if not appimage or "\n" in appimage:
+        return
+    share = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    os.makedirs(os.path.join(share, "applications"), exist_ok=True)
+    icon = os.path.join(DATA_DIR, "icon.png")
+    shutil.copyfile(os.path.join(LAUNCHER_DIR, "assets", "icon_256.png"), icon)
+    quoted = appimage
+    for char in ("\\", '"', "`", "$"):                     # Quoting laut Desktop-Entry-Spezifikation
+        quoted = quoted.replace(char, "\\" + char)
+    with open(os.path.join(share, "applications", "vincent.desktop"), "w", encoding="utf-8") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=V.I.N.CENT\nComment=Lokaler KI-Launcher für llama.cpp\n"
+                'Exec="%s"\nIcon=%s\nCategories=Development;Utility;\nTerminal=false\n'
+                % (quoted.replace("%", "%%"), icon))
+
+
+def _download_file(url, digest, target):
+    """Lädt eine Datei und prüft die SHA-256-Prüfsumme aus dem Release."""
+    sha = hashlib.sha256()
+    req = urllib.request.Request(url, headers={"User-Agent": "vincent-launcher"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(target, "wb") as f:
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            sha.update(chunk)
+            f.write(chunk)
+            _download["done"] += len(chunk)
+    if "sha256:" + sha.hexdigest() != digest:
+        raise ValueError("Prüfsumme stimmt nicht, Download verworfen")
+
+
+def _download_llama(variant):
+    staging = None
+    try:
+        if not hasattr(tarfile, "data_filter"):
+            raise ValueError("Diese Python-Version kann Archive nicht sicher entpacken")
+        req = urllib.request.Request(LLAMA_RELEASES, headers={"User-Agent": "vincent-launcher"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            releases = json.load(r)
+        wanted = LLAMA_VARIANTS[variant]
+        if variant == "cuda":                       # Programm und CUDA-Bibliotheken
+            prefixes = ("llama-", "cudart-llama-")
+        else:
+            prefixes = ("llama-",)
+        assets, tag = [], ""
+        for rel in releases:
+            by_name = {a["name"]: a for a in rel.get("assets", [])}
+            names = ["%s%s-%s" % (pre, rel["tag_name"], wanted[0]) for pre in prefixes]
+            if all(n in by_name and by_name[n].get("digest") for n in names):
+                assets, tag = [by_name[n] for n in names], rel["tag_name"]
+                break
+        if not assets or not re.fullmatch(r"b\d+", tag):
+            raise ValueError("Kein passendes llama.cpp-Release gefunden")
+        base = os.path.join(DATA_DIR, "llama")
+        os.makedirs(base, exist_ok=True)
+        staging = tempfile.mkdtemp(prefix=".download-", dir=base)
+        _download.update(total=sum(a["size"] for a in assets), done=0)
+        unpacked = os.path.join(staging, "x")
+        for asset in assets:
+            _download["msg"] = "Lade " + asset["name"]
+            archive = os.path.join(staging, os.path.basename(asset["name"]))
+            _download_file(asset["browser_download_url"], asset["digest"], archive)
+            _download["msg"] = "Entpacke " + asset["name"]
+            with tarfile.open(archive) as tar:
+                tar.extractall(unpacked, filter="data")
+            os.remove(archive)
+        found = [d for d, _, files in os.walk(unpacked) if "llama-server" in files]
+        if not found:
+            raise ValueError("Im Archiv liegt kein llama-server")
+        bindir = found[0]
+        for d, _, files in os.walk(unpacked):       # CUDA-Bibliotheken neben das Programm
+            if d != bindir and not d.startswith(bindir + os.sep):
+                for name in files:
+                    if ".so" in name and not os.path.lexists(os.path.join(bindir, name)):
+                        os.rename(os.path.join(d, name), os.path.join(bindir, name))
+        target = os.path.join(base, "llama-%s-%s" % (tag, variant))
+        shutil.rmtree(target, ignore_errors=True)
+        os.rename(bindir, target)
+        try:
+            check_runs(os.path.join(target, "llama-server"))
+        except ValueError:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+        _download.update(state="done", msg="llama.cpp %s (%s) ist installiert" % (tag, variant),
+                         server=os.path.join(target, "llama-server"))
+    except Exception as e:
+        _download.update(state="error", msg="Download fehlgeschlagen: %s" % e)
+    finally:
+        if staging:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def start_download(variant):
+    if variant not in LLAMA_VARIANTS:
+        raise ValueError("Unbekannte Variante")
+    # Die offiziellen CUDA-Builds sind für Ubuntu 24.04 gebaut: nicht erst 800 MB laden
+    if variant == "cuda" and (_glibc() or (9, 9)) < (2, 38):
+        raise ValueError("Das offizielle CUDA-Build braucht Ubuntu 24.04 oder neuer. Nimm hier Vulkan "
+                         "oder ein selbst gebautes llama.cpp.")
+    with _download_lock:
+        if _download["state"] != "running":
+            _download.update(state="running", msg="Suche neuestes Release …", done=0, total=0, server="")
+            threading.Thread(target=_download_llama, args=(variant,), daemon=True).start()
+
+
+HTML_SETUP = r"""<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><title>V.I.N.CENT – Einrichtung</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+ body{background:#0c0c0e;color:#e4e4e7;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:24px;margin:0}
+ main{width:100%;max-width:640px} h1{font-size:1.3rem;margin:0 0 4px} p{color:#a1a1aa;font-size:.85rem}
+ section{background:#141417;border:1px solid #26262b;border-radius:10px;padding:14px 16px;margin:14px 0}
+ h2{font-size:.9rem;margin:0 0 8px} .row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+ input{flex:1;min-width:0;background:#09090b;border:1px solid #333;border-radius:6px;color:#e4e4e7;padding:8px;font-family:monospace;font-size:.8rem}
+ button{background:#1f1f23;color:#e4e4e7;border:1px solid #333;border-radius:6px;padding:8px 12px;cursor:pointer}
+ button.main{background:#f97316;border-color:#f97316;color:#111;font-weight:600} button:disabled{opacity:.5;cursor:default}
+ #list{max-height:220px;overflow:auto;margin-top:8px;border:1px solid #26262b;border-radius:6px;display:none}
+ #list div{padding:5px 10px;cursor:pointer;font-size:.8rem} #list div:hover{background:#1f1f23}
+ .msg{font-size:.8rem;margin-top:8px;color:#a1a1aa;white-space:pre-wrap} .err{color:#f87171}
+ progress{width:100%;margin-top:8px;display:none}
+</style></head><body><main>
+<h1>Willkommen bei V.I.N.CENT</h1>
+<p>Zwei Angaben, dann geht es los. Beides lässt sich später ändern.</p>
+<section>
+ <h2>1. llama.cpp</h2>
+ <div class="row"><input id="server" placeholder="Ordner oder Datei von llama-server" spellcheck="false">
+   <button onclick="browse('server')">Ordner wählen</button></div>
+ <p>Noch keines vorhanden? Dann lädt die App das neueste offizielle Release von GitHub:</p>
+ <div class="row"><button id="dlVulkan" onclick="download('vulkan')">Vulkan (ca. 40 MB, alle Grafikkarten)</button>
+   <button id="dlCuda" onclick="download('cuda')">CUDA (ca. 850 MB, NVIDIA, ab Ubuntu 24.04)</button></div>
+ <progress id="bar" max="100" value="0"></progress><div class="msg" id="dlMsg"></div>
+</section>
+<section>
+ <h2>2. Modellordner (.gguf)</h2>
+ <div class="row"><input id="models" placeholder="Ordner mit deinen Modellen" spellcheck="false">
+   <button onclick="browse('models')">Ordner wählen</button></div>
+</section>
+<div id="list"></div>
+<label id="menuRow" style="display:none;font-size:.85rem;margin:4px 0"><input type="checkbox" id="menu" checked style="flex:none">
+ Im Anwendungsmenü anzeigen</label>
+<div class="row"><button class="main" onclick="save()">Speichern und starten</button>
+ <button id="back" onclick="location.href='/'" style="display:none">Abbrechen</button></div>
+<div class="msg err" id="err"></div>
+</main><script>
+const $ = id => document.getElementById(id);
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  return r.json();
+}
+async function browse(field, path) {
+  const d = await (await fetch('/api/browse?path=' + encodeURIComponent(path === undefined ? $(field).value : path))).json();
+  const list = $('list'); list.textContent = ''; list.style.display = 'block';
+  document.querySelector('#' + field).closest('section').appendChild(list);
+  const add = (text, fn) => { const e = document.createElement('div'); e.textContent = text; e.onclick = fn; list.appendChild(e); };
+  if (!d.ok) { add(d.error, () => browse(field, '')); return; }
+  add('✔ Diesen Ordner nehmen: ' + d.path, () => { $(field).value = d.path; list.style.display = 'none'; });
+  d.roots.forEach(r => add('⌂ ' + r, () => browse(field, r)));
+  if (d.parent) add('⬆ ..', () => browse(field, d.parent));
+  d.dirs.forEach(x => add('📁 ' + x.name + (x.gguf ? '  (' + x.gguf + ' Modelle)' : ''), () => browse(field, d.path + '/' + x.name)));
+}
+let timer = null;
+async function download(variant) {
+  const d = await post('/api/setup/download', {variant});
+  if (!d.ok) { $('dlMsg').textContent = d.error; return; }
+  clearInterval(timer); timer = setInterval(poll, 700); poll();
+}
+async function poll() {
+  const s = await (await fetch('/api/setup')).json();
+  const d = s.download, running = d.state === 'running';
+  $('dlVulkan').disabled = $('dlCuda').disabled = running;
+  $('bar').style.display = running ? 'block' : 'none';
+  if (d.total) $('bar').value = 100 * d.done / d.total;
+  $('dlMsg').textContent = d.msg;
+  $('dlMsg').className = 'msg' + (d.state === 'error' ? ' err' : '');
+  if (!running) { clearInterval(timer); if (d.state === 'done') $('server').value = d.server; }
+}
+async function save() {
+  $('err').textContent = '';
+  const d = await post('/api/setup', {llama_server: $('server').value, models_dir: $('models').value,
+                                        menu_entry: $('menuRow').style.display !== 'none' && $('menu').checked});
+  if (d.ok) location.href = '/'; else $('err').textContent = d.error;
+}
+(async () => {
+  const s = await (await fetch('/api/setup')).json();
+  $('server').value = s.llama_server; $('models').value = s.models_dir;
+  if (!s.needed) $('back').style.display = '';
+  if (s.appimage) $('menuRow').style.display = 'block';
+  if (s.download.state === 'running') { timer = setInterval(poll, 700); }
+})();
+</script></body></html>"""
+
+
+def app_page(html):
+    """Merker für die Oberfläche, dass sie im App-Fenster läuft."""
+    return html.replace("<head>", "<head><script>window.VINCENT_APP = true;</script>", 1) if APP_MODE else html
+
 
 # ── Kokoro-TTS (Gradio auf :7865, immer aktiv) ──────────────────
 KOKORO_URL = "http://127.0.0.1:7865"
@@ -783,6 +1321,36 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   button.fit-pill.ok{color:var(--green);border-color:rgba(0,229,160,.35);}
   button.fit-pill.warn{color:#facc15;border-color:rgba(250,204,21,.4);}
   button.fit-pill.fail{color:var(--accent);border-color:rgba(255,107,53,.4);}
+  /* Rolle Host/Helfer, RPC */
+  .role-bar{width:100%;max-width:640px;display:flex;align-items:center;gap:12px;margin:-4px 0 16px;flex-wrap:wrap;}
+  .role-label{font-size:.65rem;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);}
+  .role-seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface);}
+  .role-seg button{background:transparent;border:0;color:var(--muted);font-family:var(--mono);font-size:.75rem;
+                   padding:7px 18px;cursor:pointer;}
+  .role-seg button+button{border-left:1px solid var(--border);}
+  .role-seg button.on{background:var(--accent);color:#000;font-weight:600;}
+  .role-hint{font-size:.68rem;color:var(--muted);}
+  body.role-helper .host-only{display:none !important;}
+  body:not(.role-helper) .helper-only{display:none !important;}
+  .helper-addr{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;background:var(--bg);
+               border:1px solid var(--border);border-radius:8px;font-size:.72rem;color:var(--muted);margin-bottom:14px;}
+  .helper-addr code{color:var(--green);font-size:.85rem;}
+  .btn-mini{background:transparent;color:var(--muted);border:1px solid var(--border);border-radius:4px;
+            font-family:var(--mono);font-size:.65rem;padding:3px 8px;cursor:pointer;}
+  .btn-mini:hover{color:var(--text);border-color:var(--muted);}
+  .helper-note,.rpc-hint{font-size:.68rem;color:var(--muted);margin-top:10px;line-height:1.6;}
+  .helper-note.warn{color:#facc15;}
+  .rpc-hint{margin:0 0 10px;}
+  .rpc-row{display:flex;gap:8px;align-items:center;}
+  .rpc-list{margin-top:10px;display:flex;flex-direction:column;gap:6px;font-size:.72rem;}
+  .rpc-item{display:flex;justify-content:space-between;gap:10px;padding:7px 12px;background:var(--bg);
+            border:1px solid var(--border);border-radius:6px;}
+  .rpc-item.ok .rpc-state{color:var(--green);} .rpc-item.bad .rpc-state{color:var(--accent);}
+  .hm-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;}
+  .hm-card{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;min-width:0;}
+  .hm-label{font-size:.62rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;}
+  .hm-val{font-size:.95rem;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .hm-sub{font-size:.62rem;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 </style>
 </head>
 <body>
@@ -791,11 +1359,66 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
     <h1>bagueDev Community Launcher</h1>
     <div class="sub">llama.cpp · Vulkan · Nvidia CUDA · 🐧 Linux Edition</div>
   </div>
+  <button class="btn-about" id="btnSetup" onclick="window.location.href='/setup'" title="Einrichtung" style="display:none;">⚙</button>
   <button class="btn-about" onclick="showAbout()" title="About">ℹ</button>
 </div>
 
+<div class="role-bar">
+  <span class="role-label">Rolle</span>
+  <div class="role-seg">
+    <button id="roleHost" onclick="setRole('host')" title="Lädt ein Modell und startet llama-server (optional mit Helfern über RPC)">Host</button>
+    <button id="roleHelper" onclick="setRole('helper')" title="Stellt diese GPU über ggml-rpc-server einem anderen Rechner zur Verfügung">Helfer</button>
+  </div>
+  <span class="role-hint" id="roleHint"></span>
+</div>
+
+<!-- HELFER (nur Rolle Helfer) -->
+<details class="card sec helper-only" id="foldHelper" open>
+  <summary><span class="section-title">Helfer · RPC-Server</span><span class="sec-sum" id="sumHelper">gestoppt</span></summary>
+  <div class="sec-body">
+  <div class="helper-addr">Auf dem Host eintragen: <code id="helperAddr">–</code>
+    <button class="btn-mini" onclick="copyHelperAddr()">Kopieren</button></div>
+  <div class="options">
+    <div class="opt-group">
+      <div class="opt-label" title="Muss dieselbe llama.cpp-Version sein wie auf dem Host">Build</div>
+      <select class="opt-input" id="helperBuild" style="cursor:pointer;"></select>
+    </div>
+    <div class="opt-group">
+      <div class="opt-label">Port</div>
+      <input class="opt-input" id="helperPort" value="50052" type="number">
+    </div>
+    <div class="opt-group">
+      <div class="opt-label" title="RPC hat keine Anmeldung: nur LAN-Adresse ist die sichere Wahl">Erreichbar über</div>
+      <select class="opt-input" id="helperBind" style="cursor:pointer;">
+        <option value="lan">nur LAN-Adresse</option>
+        <option value="all">alle Netzwerke (0.0.0.0)</option>
+      </select>
+    </div>
+    <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;"
+         title="Modellteile zwischenspeichern: ab dem zweiten Start muss der Host sie nicht mehr übers Netz schicken">
+      <input type="checkbox" id="helperCache" checked style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);">Cache</span>
+    </div>
+  </div>
+  <div class="helper-note" id="helperNote"></div>
+  </div>
+</details>
+
+<details class="card sec helper-only" id="foldMetrics" open>
+  <summary><span class="section-title">GPU und Verbindung</span><span class="sec-sum" id="sumMetrics"></span></summary>
+  <div class="sec-body">
+  <div class="hm-grid">
+    <div class="hm-card"><div class="hm-label">GPU-Last</div><div class="hm-val" id="mUtil">–</div><div class="hm-sub" id="mTemp">&nbsp;</div></div>
+    <div class="hm-card"><div class="hm-label">VRAM</div><div class="hm-val" id="mVram">–</div><div class="hm-sub" id="mVramSub">&nbsp;</div></div>
+    <div class="hm-card"><div class="hm-label">Leistung</div><div class="hm-val" id="mPower">–</div><div class="hm-sub" id="mFan">&nbsp;</div></div>
+    <div class="hm-card"><div class="hm-label">Netzwerk</div><div class="hm-val" id="mNet">–</div><div class="hm-sub" id="mNetSub">&nbsp;</div></div>
+    <div class="hm-card" style="grid-column:span 2;"><div class="hm-label">Verbundener Host</div><div class="hm-val" id="mPeers">–</div><div class="hm-sub" id="mPeersSub">&nbsp;</div></div>
+  </div>
+  </div>
+</details>
+
 <!-- EINSTELLUNGEN -->
-<details class="card sec" data-key="dirs">
+<details class="card sec host-only" data-key="dirs">
   <summary><span class="section-title">Modell-Verzeichnisse</span><span class="sec-sum" id="sumDirs"></span></summary>
   <div class="sec-body">
   <div class="dir-list" id="dirList"></div>
@@ -825,7 +1448,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </div>
 
-<details class="card sec" data-key="model" open>
+<details class="card sec host-only" data-key="model" open>
   <summary><span class="section-title">Modell</span><span class="sec-sum" id="sumModel"></span></summary>
   <div class="sec-body">
   <div class="model-list" id="modelList">
@@ -834,7 +1457,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </details>
 
-<details class="card sec" data-key="basis" open>
+<details class="card sec host-only" data-key="basis" open>
   <summary><span class="section-title">Basis</span><span class="sec-sum" id="sumBasis"></span></summary>
   <div class="sec-body">
   <div class="options">
@@ -887,7 +1510,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </details>
 
-<details class="card sec" data-key="adv">
+<details class="card sec host-only" data-key="adv">
   <summary><span class="section-title">Erweitert</span><span class="sec-sum" id="sumAdv"></span></summary>
   <div class="sec-body">
   <div class="options">
@@ -932,7 +1555,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </details>
 
-<details class="card sec" data-key="spec">
+<details class="card sec host-only" data-key="spec">
   <summary><span class="section-title">Speculative · MoE · Router</span><span class="sec-sum" id="sumSpec"></span></summary>
   <div class="sec-body">
   <div class="options">
@@ -974,7 +1597,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </details>
 
-<details class="card sec" data-key="sampling">
+<details class="card sec host-only" data-key="sampling">
   <summary><span class="section-title">Sampling</span><span class="sec-sum" id="sumSampling"></span></summary>
   <div class="sec-body">
   <div class="options">
@@ -1013,7 +1636,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </details>
 
-<details class="card sec" data-key="extra">
+<details class="card sec host-only" data-key="extra">
   <summary><span class="section-title">Extra Flags</span><span class="sec-sum" id="sumExtra"></span></summary>
   <div class="sec-body">
     <div class="opt-group">
@@ -1023,14 +1646,37 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   </div>
 </details>
 
-<details class="card sec" data-key="fit" id="secFit" open>
+<details class="card sec host-only" data-key="rpc" id="foldRpc">
+  <summary><span class="section-title" title="llama-server --rpc: weitere Rechner steuern GPU-Speicher bei">RPC-Verbund</span><span class="sec-sum" id="sumRpc">aus</span></summary>
+  <div class="sec-body">
+  <div class="rpc-hint">Weitere Rechner steuern GPU-Speicher bei. Dort läuft <code>ggml-rpc-server</code>
+    (in diesem Launcher: Rolle „Helfer“). Alle Rechner brauchen denselben llama.cpp-Build.
+    <b>RPC hat weder Passwort noch Verschlüsselung, nur im eigenen Netz nutzen.</b></div>
+  <div class="rpc-row">
+    <input class="opt-input" id="rpcServers" style="flex:1;" placeholder="192.168.1.30:50052, …" spellcheck="false" autocomplete="off"
+           title="Helfer als host:port, mehrere mit Komma. Leer = kein RPC.">
+    <button class="btn-mini" style="padding:7px 12px;" onclick="checkRpc()">Helfer prüfen</button>
+  </div>
+  <div class="rpc-row" style="margin-top:10px;">
+    <span class="opt-label" style="white-space:nowrap;">Verteilung</span>
+    <select class="opt-input" id="rpcDist" style="flex:1;cursor:pointer;"
+            title="Eigene GPU zuerst: sie wird bis auf 1 GB Reserve gefüllt, nur der Rest geht an die Helfer. Nach Speicher: llama.cpp verteilt nach freiem Speicher jedes Geräts.">
+      <option value="gpu">Eigene GPU zuerst, Rest auf die Helfer (schneller)</option>
+      <option value="mem">nach freiem Speicher (llama.cpp-Standard)</option>
+    </select>
+  </div>
+  <div class="rpc-list" id="rpcList"></div>
+  </div>
+</details>
+
+<details class="card sec host-only" data-key="fit" id="secFit" open>
   <summary><span class="section-title">Speicher-Prognose</span><span class="sec-sum" id="sumFit"></span></summary>
   <div class="sec-body">
   <div class="fit-box" id="fitBox"><span class="muted">Speicher-Prognose: Modell wählen …</span></div>
   </div>
 </details>
 
-<details class="card sec" data-key="cmd">
+<details class="card sec host-only" data-key="cmd">
   <summary><span class="section-title">Befehl</span><span class="sec-sum" id="sumCmd"></span></summary>
   <div class="sec-body">
   <div class="cmd-preview" id="cmdPreview">← Modell wählen</div>
@@ -1048,14 +1694,14 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
   <div class="action-top">
     <div class="dot" id="dot"></div>
     <div class="status-txt" id="statusTxt">Server gestoppt</div>
-    <button type="button" class="fit-pill" id="fitPill" onclick="showFit()" title="Speicher-Prognose anzeigen">Prognose –</button>
+    <button type="button" class="fit-pill host-only" id="fitPill" onclick="showFit()" title="Speicher-Prognose anzeigen">Prognose –</button>
   </div>
   <div class="btn-row">
-    <button class="btn-start" id="btnStart" onclick="startServer()" disabled>▶ Starten</button>
-    <button class="btn-stop"  id="btnStop"  onclick="stopServer()"  disabled>■ Stoppen</button>
-    <button class="btn-chat"  id="btnChat"  onclick="openChat()"    disabled>Chat →</button>
-    <button class="btn-llama" id="btnLlama" onclick="openLlama()"   disabled>🦙 Llama</button>
-    <button class="btn-reload" onclick="loadModels()" title="Modelle neu laden">⟳</button>
+    <button class="btn-start" id="btnStart" onclick="startAction()" disabled>▶ Starten</button>
+    <button class="btn-stop"  id="btnStop"  onclick="stopAction()"  disabled>■ Stoppen</button>
+    <button class="btn-chat host-only"  id="btnChat"  onclick="openChat()"    disabled>Chat →</button>
+    <button class="btn-llama host-only" id="btnLlama" onclick="openLlama()"   disabled>🦙 Llama</button>
+    <button class="btn-reload host-only" onclick="loadModels()" title="Modelle neu laden">⟳</button>
   </div>
 </div>
 
@@ -1200,6 +1846,8 @@ document.addEventListener('DOMContentLoaded', () => {
   loadMtpModels();
 });
 
+if (window.VINCENT_APP) document.getElementById('btnSetup').style.display = '';
+
 // ── Aufklappbare Abschnitte: Zustand merken, Zusammenfassung im Kopf ──
 document.querySelectorAll('details.sec[data-key]').forEach(d => {
   try {
@@ -1278,6 +1926,7 @@ async function loadModels() {
         '</div>' +
         '<div class="model-size">' + m.size + '</div>';
       el.onclick = () => selectModel(m, el);
+      el.model = m; el.modelPath = m.path;
       list.appendChild(el);
     });
   } catch(e) {
@@ -1321,9 +1970,10 @@ function selectModel(m, el) {
       updatePreview();
     }
   }).catch(() => {});
-  loadModelInfo(m);
+  const info = loadModelInfo(m);
   updatePreview();
   scheduleFitCheck(400);
+  return info;
 }
 
 // ── Werte aus dem GGUF: Vorlage, Cache, Sampling-Empfehlung ──
@@ -1397,6 +2047,7 @@ function fitSettings() {
     batch_size: parseInt(v('batchSize')), ubatch_size: parseInt(v('ubatchSize')),
     cpu_moe: on('cpuMoe'), n_cpu_moe: parseInt(v('nCpuMoe')),
     spec_type: v('specType'), model_draft: v('modelDraft').trim(),
+    rpc_servers: rpcList(), rpc_dist: v('rpcDist'),
   };
 }
 
@@ -1525,7 +2176,7 @@ function updatePreview() {
   const ubatch = document.getElementById('ubatchSize').value;
   const mt = document.getElementById('maxTokens').value;
   const fa = document.getElementById('flashAttn').checked ? ' --flash-attn 1' : '';
-  const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy --host 127.0.0.1 --cors-origins localhost' : '';
+  const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy --host 127.0.0.1 --cors-origins (nur lokal, passend zum Build)' : '';
   const reasoning = ' --reasoning-format ' + document.getElementById('reasoning').value;
   const ct = document.querySelector('input[name="chatTemplate"]:checked');
   const ctFlag = ct && ct.value === 'qwen' ? ' --chat-template-file qwen_fixed.jinja' : ct && ct.value === 'gemma' ? ' --chat-template-file gemma_fixed.jinja' : ct && ct.value === 'gptoss' ? ' --chat-template-file gptoss_fixed.jinja' : '';
@@ -1564,6 +2215,9 @@ function updatePreview() {
       ' --batch-size ' + batch + ' --ubatch-size ' + ubatch +
       ' --n-predict ' + mt + fa + mcp + ctFlag + specFlags + moeFlags + getSamplingFlags() + reasoning;
   }
+  const rpcs = rpcList();
+  if (rpcs.length) cmdStr += ' --rpc ' + rpcs.join(',') + ' --device ‹lokale GPU›,' + rpcs.map((_, i) => 'RPC' + i).join(',') +
+    (document.getElementById('rpcDist').value === 'gpu' ? ' --tensor-split ‹eigene GPU zuerst, wird beim Start berechnet›' : '');
   const extra = document.getElementById('extraFlags').value.trim();
   if (extra) cmdStr += ' ' + extra.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   document.getElementById('cmdPreview').innerHTML = cmdStr;
@@ -1686,6 +2340,7 @@ async function startServer() {
     sampling_top_k: parseInt(document.getElementById('samplingTopK').value),
     sampling_top_p: parseFloat(document.getElementById('samplingTopP').value),
     extra_flags: document.getElementById('extraFlags').value.trim(),
+    rpc_servers: rpcList(), rpc_dist: document.getElementById('rpcDist').value,
   };
   try {
     let d = await postJson('/api/start', body);
@@ -1700,6 +2355,7 @@ async function startServer() {
       document.getElementById('btnChat').disabled = false;
       document.getElementById('btnLlama').disabled = false;
       externalServer = false;
+      chatStale = true;
       pollStatus();
       scheduleFitCheck(8000);
     } else {
@@ -1752,6 +2408,177 @@ function pollStatus() {
   }, 1500);
 }
 
+// ── Rolle: Host (llama-server) oder Helfer (ggml-rpc-server) ─────────────
+const $id = id => document.getElementById(id);
+let role = localStorage.getItem('role') === 'helper' ? 'helper' : 'host';
+let helperRunning = false, helperTimer = null;
+const rpcState = {};
+function rpcList() {
+  return $id('rpcServers').value.split(/[\s,;]+/).filter(Boolean).map(a => a.includes(':') ? a : a + ':50052');
+}
+const fmtRate = k => k == null ? '–' : (k >= 1024 ? (k / 1024).toFixed(1).replace('.', ',') + ' MB/s' : k + ' KB/s');
+const fmtMb = mb => (mb / 1024).toFixed(1).replace('.', ',') + ' GB';
+function setRole(r, force) {
+  if (!force) {
+    if (r === role) return;
+    const busy = role === 'helper' ? helperRunning : !$id('btnStop').disabled;
+    if (busy) { addLog('Erst stoppen, dann die Rolle wechseln.'); $id('secLog').open = true; return; }
+  }
+  role = r;
+  localStorage.setItem('role', r);
+  document.body.classList.toggle('role-helper', r === 'helper');
+  $id('roleHost').classList.toggle('on', r !== 'helper');
+  $id('roleHelper').classList.toggle('on', r === 'helper');
+  $id('roleHint').textContent = r === 'helper' ? 'stellt diese GPU einem anderen Rechner zur Verfügung'
+                                                : 'lädt ein Modell und startet llama-server';
+  clearInterval(helperTimer);
+  if (r === 'helper') {
+    $id('btnStart').disabled = helperRunning;
+    $id('btnStop').disabled = !helperRunning;
+    if (!helperRunning) setStatus('stopped', 'Helfer gestoppt');
+    pollHelper();
+    helperTimer = setInterval(pollHelper, 2000);
+  } else {
+    $id('btnStart').disabled = !(selectedModel || $id('routerMode').checked);
+    $id('btnStop').disabled = true;
+    setStatus('stopped', 'Server gestoppt');
+    checkRunning();
+  }
+}
+function startAction() { return role === 'helper' ? startHelper() : startServer(); }
+function stopAction() { return role === 'helper' ? stopHelper() : stopServer(); }
+
+['helperPort', 'helperBind', 'helperCache'].forEach(id => {
+  const el = $id(id), key = 'helper:' + id, saved = localStorage.getItem(key);
+  if (saved !== null) { if (el.type === 'checkbox') el.checked = saved === '1'; else el.value = saved; }
+  el.addEventListener('change', () => localStorage.setItem(key, el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value));
+});
+
+async function startHelper() {
+  $id('btnStart').disabled = true;
+  setStatus('starting', 'Starte Helfer …');
+  try {
+    const d = await postJson('/api/helper/start', {
+      build: $id('helperBuild').value, port: parseInt($id('helperPort').value) || 50052,
+      bind: $id('helperBind').value, cache: $id('helperCache').checked});
+    if (!d.ok) { setStatus('error', 'Fehler: ' + d.error); addLog('Fehler: ' + d.error); $id('btnStart').disabled = false; return; }
+    helperRunning = true;
+    $id('btnStop').disabled = false;
+    addLog('Helfer gestartet: ' + d.address);
+    pollHelper();
+  } catch (e) { setStatus('error', 'Fehler: ' + e.message); $id('btnStart').disabled = false; }
+}
+async function stopHelper() {
+  try { await postJson('/api/helper/stop', {}); } catch {}
+  helperRunning = false;
+  setStatus('stopped', 'Helfer gestoppt');
+  $id('btnStart').disabled = false;
+  $id('btnStop').disabled = true;
+  pollHelper();
+}
+function copyHelperAddr() {
+  const t = $id('helperAddr').textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => addLog('Kopiert: ' + t)).catch(() => {});
+}
+async function pollHelper() {
+  try {
+    const d = await (await fetch('/api/helper/status')).json();
+    if (role !== 'helper') return;
+    if (d.log_line) addLog(d.log_line);
+    const sel = $id('helperBuild');
+    if (!sel.options.length && d.rpc_builds) {
+      d.rpc_builds.forEach(n => sel.add(new Option(n, n)));
+      const saved = localStorage.getItem('helperBuild');
+      if (d.rpc_builds.includes(saved)) sel.value = saved;
+      else if (d.rpc_builds.includes($id('buildSel').value)) sel.value = $id('buildSel').value;
+      sel.addEventListener('change', () => localStorage.setItem('helperBuild', sel.value));
+      if (!d.rpc_builds.length) sel.add(new Option('kein Build mit RPC', ''));
+    }
+    const was = helperRunning;
+    helperRunning = !!d.running;
+    const port = d.port || parseInt($id('helperPort').value) || 50052;
+    if (d.running && d.port && document.activeElement !== $id('helperPort')) $id('helperPort').value = d.port;
+    $id('helperAddr').textContent = d.ip ? d.ip + ':' + port : 'keine Netzwerkadresse';
+    const notes = [];
+    if (!d.rpc_builds || !d.rpc_builds.length) notes.push('Kein Build mit ggml-rpc-server gefunden (llama.cpp mit -DGGML_RPC=ON bauen).');
+    if (d.wifi) notes.push('Verbindung über WLAN (' + d.iface + '): mit Kabel überträgt RPC deutlich schneller.');
+    if (d.server_running && !helperRunning) notes.push('Ein llama-server läuft noch; beim Start des Helfers wird er beendet.');
+    $id('helperNote').textContent = notes.join(' ');
+    $id('helperNote').className = 'helper-note' + (notes.length ? ' warn' : '');
+    const peers = d.peers || [];
+    if (helperRunning) {
+      setStatus('running', 'Helfer läuft · ' + (d.ip || d.bind) + ':' + port + ' · ' +
+        (peers.length ? 'verbunden mit ' + peers.join(', ') : 'wartet auf Host'));
+      setSum('sumHelper', peers.length ? peers.length + ' Host verbunden' : 'wartet auf Host');
+    } else {
+      if (was) setStatus(d.exit_code > 0 ? 'error' : 'stopped',
+        d.exit_code > 0 ? 'Helfer beendet (Code ' + d.exit_code + '), siehe Log' : 'Helfer gestoppt');
+      setSum('sumHelper', 'gestoppt');
+    }
+    $id('btnStart').disabled = helperRunning;
+    $id('btnStop').disabled = !helperRunning;
+    $id('mNet').textContent = d.net ? '↓ ' + fmtRate(d.net.rx_kbs) : '–';
+    $id('mNetSub').textContent = (d.net ? '↑ ' + fmtRate(d.net.tx_kbs) + ' · ' : '') + (d.iface ? d.iface + (d.wifi ? ' · WLAN' : ' · Kabel') : '');
+    $id('mPeers').textContent = !helperRunning ? 'Helfer gestoppt' : (peers.length ? peers.join(', ') : 'noch keiner verbunden');
+    $id('mPeersSub').textContent = helperRunning
+      ? [d.protocol ? 'RPC ' + d.protocol : '', d.build, d.cache ? 'Cache an' : 'Cache aus'].filter(Boolean).join(' · ') : ' ';
+  } catch {}
+  try {
+    const s = await (await fetch('/api/sensors', {signal: AbortSignal.timeout(5000)})).json();
+    const g = s.gpu;
+    if (g) {
+      $id('mUtil').textContent = Math.round(g.util) + ' %';
+      $id('mTemp').textContent = Math.round(g.temp) + ' °C';
+      $id('mVram').textContent = fmtMb(g.vram_used);
+      $id('mVramSub').textContent = 'von ' + fmtMb(g.vram_total);
+      $id('mPower').textContent = Math.round(g.power) + ' W';
+      $id('mFan').textContent = isNaN(g.fan) ? ' ' : 'Lüfter ' + Math.round(g.fan) + ' %';
+    }
+  } catch {}
+}
+
+function renderRpc() {
+  const list = $id('rpcList'), rpcs = rpcList();
+  list.textContent = '';
+  let freeMb = 0, ok = 0;
+  rpcs.forEach(a => {
+    const x = rpcState[a], row = document.createElement('div');
+    row.className = 'rpc-item' + (x ? (x.ok ? ' ok' : ' bad') : '');
+    const l = document.createElement('span'), r = document.createElement('span');
+    l.textContent = a; r.className = 'rpc-state';
+    r.textContent = !x ? 'nicht geprüft' : (x.ok ? 'bereit · ' + fmtMb(x.free_mb) + ' frei von ' + fmtMb(x.total_mb) : x.error);
+    if (x && x.ok) { freeMb += x.free_mb; ok++; }
+    row.append(l, r); list.appendChild(row);
+  });
+  setSum('sumRpc', !rpcs.length ? 'aus' : rpcs.length + ' Helfer' + (ok ? ' · ' + ok + ' bereit · ' + fmtMb(freeMb) + ' frei' : ''));
+}
+async function checkRpc() {
+  const servers = rpcList();
+  if (!servers.length) { $id('rpcList').innerHTML = '<span class="muted">Keine Helfer eingetragen.</span>'; return; }
+  $id('rpcList').innerHTML = '<span class="muted">Prüfe ' + servers.length + ' Helfer …</span>';
+  try {
+    const d = await postJson('/api/rpc/check', {servers, build: $id('buildSel').value});
+    if (d.ok) d.servers.forEach(x => { rpcState[x.addr] = x; });
+  } catch (e) { addLog('RPC-Prüfung fehlgeschlagen: ' + e.message); }
+  renderRpc();
+}
+(() => {
+  const ds = $id('rpcDist'), el = $id('rpcServers');
+  ds.value = localStorage.getItem('rpcDist') || 'gpu';
+  el.value = localStorage.getItem('rpcServers') || '';
+  ds.addEventListener('change', () => { localStorage.setItem('rpcDist', ds.value); updatePreview(); scheduleFitCheck(0); });
+  let t = null;
+  el.addEventListener('input', () => {
+    localStorage.setItem('rpcServers', el.value);
+    updatePreview(); renderRpc();
+    clearTimeout(t); t = setTimeout(() => scheduleFitCheck(0), 900);
+  });
+  renderRpc();
+})();
+fetch('/api/helper/status').then(r => r.json()).then(d => {
+  if (d.running) { helperRunning = true; setRole('helper', true); } else setRole(role, true);
+}).catch(() => setRole(role, true));
+
 function showRunning(d) {
   externalServer = d.external;
   setStatus('running', (d.external ? 'Laeuft extern' : 'Laeuft') + ' · Port ' + d.port + ' · ' + d.model);
@@ -1789,7 +2616,64 @@ function addLog(line) {
 
 function openChat() {
   const port = document.getElementById('port').value;
+  if (window.VINCENT_APP) { showChat(port); return; }
   window.open('/chat?port=' + port, '_blank');
+}
+
+// App-Fenster: der Chat liegt als eigene Ebene über dem Launcher, beide Seiten bleiben erhalten
+let chatFrame = null, chatPort = '', chatStale = false;
+function showChat(port) {
+  if (!chatFrame) {
+    chatFrame = document.createElement('iframe');
+    chatFrame.id = 'chatFrame';
+    chatFrame.allow = 'autoplay; clipboard-write';
+    chatFrame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:1000;background:#0c0c0e;';
+    document.body.appendChild(chatFrame);
+  }
+  if (chatPort !== port) { chatPort = port; chatFrame.src = '/chat?port=' + port; }
+  else if (chatStale && chatFrame.contentWindow.connect) chatFrame.contentWindow.connect();
+  chatStale = false;
+  chatFrame.style.display = 'block';
+  document.body.style.overflow = 'hidden';
+}
+window.addEventListener('message', e => {
+  if (e.origin !== location.origin || e.data !== 'vincent:launcher' || !chatFrame) return;
+  chatFrame.style.display = 'none';
+  document.body.style.overflow = '';
+});
+
+// App-Fenster: Modell und Einstellungen über Neustarts hinweg merken
+const REMEMBER = ['ctxSize','ngl','port','threads','cacheTypeK','cacheTypeV','batchSize','ubatchSize','maxTokens',
+  'flashAttn','mcpProxy','useJinja','reasoning','routerMode','modelsMax','modelsPreset','cpuMoe','nCpuMoe',
+  'specType','specDraftNMax','modelDraft','samplingPreset','samplingTemp','samplingRepeat','samplingTopK','samplingTopP'];
+function saveSettings() {
+  const data = {model: selectedModel ? selectedModel.path : '', values: {}};
+  REMEMBER.forEach(id => {
+    const el = document.getElementById(id);
+    data.values[id] = el.type === 'checkbox' ? el.checked : el.value;
+  });
+  data.template = document.querySelector('input[name="chatTemplate"]:checked')?.value || '';
+  try { localStorage.setItem('settings', JSON.stringify(data)); } catch {}
+}
+async function restoreSettings(modelsLoaded) {
+  await modelsLoaded;
+  let data = null;
+  try { data = JSON.parse(localStorage.getItem('settings')); } catch {}
+  if (data) {
+    const item = [...document.querySelectorAll('#modelList .model-item')].find(el => el.modelPath === data.model);
+    if (item) await selectModel(item.model, item);     // erst die Vorschläge aus dem Modell, dann das Gemerkte
+    REMEMBER.forEach(id => {
+      const el = document.getElementById(id), value = data.values?.[id];
+      if (value === undefined) return;
+      if (el.type === 'checkbox') el.checked = value; else el.value = value;
+      el.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+    const radio = document.querySelector('input[name="chatTemplate"][value="' + data.template + '"]');
+    if (radio) radio.checked = true;
+    updateSamplingFields(); updatePreview(); updateSummaries(); scheduleFitCheck(400);
+  }
+  setInterval(saveSettings, 1000);
+  window.addEventListener('pagehide', saveSettings);
 }
 
 function openLlama() {
@@ -1798,9 +2682,10 @@ function openLlama() {
 }
 
 loadDirs();
-loadBuilds();
-loadModels();
+const buildsLoaded = loadBuilds();
+const modelsLoaded = loadModels();
 checkRunning();
+if (window.VINCENT_APP) restoreSettings(Promise.all([buildsLoaded, modelsLoaded]));
 
 function showAbout() { document.getElementById('aboutOverlay').classList.add('show'); }
 function hideAbout() { document.getElementById('aboutOverlay').classList.remove('show'); }
@@ -1969,7 +2854,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
 <body>
 
 <header>
-  <button class="back-btn" onclick="window.location.href='/'">&#8592; Launcher</button>
+  <button class="back-btn" onclick="window.parent !== window ? window.parent.postMessage('vincent:launcher', location.origin) : window.location.href='/'">&#8592; Launcher</button>
   <div class="logo">bagueDev<span> Chat</span></div>
   <div class="status-dot" id="statusDot"></div>
   <div class="status-text" id="statusText">verbinde...</div>
@@ -2682,8 +3567,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global models_dirs
         path = self.path.split("?")[0]
 
-        if path == "/":
-            body = HTML_LAUNCHER.encode()
+        if path in ("/setup", "/api/setup") and not APP_MODE:
+            self.send_response(404)
+            self.end_headers()
+
+        elif path == "/api/setup":
+            if not _is_origin_allowed(self):
+                self.send_json({"ok": False, "error": "Fremde Origin blockiert"}, 403)
+                return
+            first = models_dirs[0] if models_dirs and not models_dirs[0].startswith(DATA_DIR) else ""
+            self.send_json({"ok": True, "needed": setup_needed(), "llama_server": LLAMA_SERVER,
+                            "models_dir": first, "download": dict(_download),
+                            "appimage": bool(os.environ.get("APPIMAGE"))})
+
+        elif path == "/setup" or (path == "/" and setup_needed()):
+            body = HTML_SETUP.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", len(body))
+            self.end_headers()
+            self.wfile.write(body)
+
+        elif path == "/":
+            body = app_page(HTML_LAUNCHER).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", len(body))
@@ -2691,7 +3597,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
         elif path == "/chat":
-            body = HTML_CHAT.encode()
+            body = app_page(HTML_CHAT).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", len(body))
@@ -2805,6 +3711,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "log_line": "\n".join(new_lines),
             })
 
+        elif path == "/api/helper/status":
+            running = helper_running()
+            iface, ip = lan_info()
+            lines = []
+            while helper_log and len(lines) < 50:
+                lines.append(helper_log.popleft())
+            info = dict(_helper_info) if running else {}
+            port = info.get("port", RPC_DEFAULT_PORT)
+            self.send_json({
+                "running": running, **info,
+                "peers": helper_peers(port) if running else [],
+                "iface": iface, "ip": ip, "wifi": is_wifi(iface), "net": net_rate(iface),
+                "exit_code": helper_process.returncode if helper_process is not None and not running else None,
+                "log_line": "\n".join(lines),
+                "rpc_builds": [b["name"] for b in BUILDS if rpc_server_binary(b)],
+                "server_running": server_process is not None and server_process.poll() is None,
+            })
+
         elif self.path == "/api/sensors":
             try:
                 result = subprocess.run(["sensors"], capture_output=True, text=True, timeout=5)
@@ -2842,7 +3766,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
-        global server_process, server_log, SERVER_PORT, models_dirs, _running_fit, _current_model
+        global server_process, server_log, SERVER_PORT, models_dirs, _running_fit, _current_model, helper_process, _helper_info
 
         if self.path.startswith("/api/"):
             if not _is_origin_allowed(self):
@@ -2850,7 +3774,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             ctype = self.headers.get("Content-Type", "")
             if "application/json" not in ctype and self.path in ("/api/start", "/api/stop", "/api/dirs/add", "/api/dirs/remove",
-                                                         "/api/model-info", "/api/fit-check"):
+                                                         "/api/model-info", "/api/fit-check",
+                                                         "/api/helper/start", "/api/helper/stop", "/api/rpc/check",
+                                                         "/api/setup", "/api/setup/download"):
                 self.send_json({"ok": False, "error": "Content-Type application/json erforderlich"}, 403)
                 return
 
@@ -2861,7 +3787,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": False, "error": "Ungültiges JSON"}, 400)
             return
 
-        if self.path == "/api/start":
+        if self.path in ("/api/setup", "/api/setup/download"):
+            if not APP_MODE:
+                self.send_json({"ok": False, "error": "Nur in der App verfügbar"}, 404)
+                return
+            try:
+                if self.path == "/api/setup":
+                    apply_setup(body.get("llama_server", ""), body.get("models_dir", ""))
+                    if body.get("menu_entry"):
+                        install_menu_entry()
+                else:
+                    start_download(body.get("variant", ""))
+                self.send_json({"ok": True})
+            except (ValueError, OSError) as e:
+                self.send_json({"ok": False, "error": str(e)}, 400)
+
+        elif self.path == "/api/start":
             try:
                 port = int(body.get("port", 8080))
             except (TypeError, ValueError):
@@ -2880,6 +3821,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             build = _build_for(body.get("build", ""))
             with proc_lock:
                 _stop_process(server_process)
+                _stop_process(helper_process)
             if foreign and not stop_foreign(port):
                 self.send_json({"ok": False, "error": "Der laufende llama-server ließ sich nicht beenden"})
                 return
@@ -2912,6 +3854,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except:
                     n_cpu_moe = 15
                 moe_flag += ["--n-cpu-moe", str(n_cpu_moe)]
+            rpc_flags, rpc_notes = [], []
+            rpc_list = rpc_addresses(body.get("rpc_servers", []))
+            if rpc_list:
+                up = [a for a in rpc_list if tcp_reachable(a)]
+                rpc_notes += ["RPC: Helfer %s nicht erreichbar, übersprungen" % a for a in rpc_list if a not in up]
+                if up:
+                    local = local_devices(build)
+                    rpc_flags = ["--rpc", ",".join(up), "--device",
+                                 ",".join(local + ["RPC%d" % i for i in range(len(up))])]
+                    if body.get("rpc_dist", "gpu") == "gpu" and len(local) == 1 and not body.get("router_mode"):
+                        try:
+                            fp = _fit_params(dict(body, rpc_servers=up))
+                            binary = os.path.join(os.path.dirname(os.path.realpath(build["server"])), "llama-fit-params")
+                            split = gpu_first_split(binary, fp) if os.path.isfile(binary) else None
+                        except ValueError:
+                            split = None
+                        if split:
+                            rpc_flags += ["--tensor-split", ",".join(str(x) for x in split)]
+                            rpc_notes.append("RPC: Verteilung (eigene GPU zuerst): " + " / ".join("%s %%" % x for x in split))
+                        else:
+                            rpc_notes.append("RPC: Verteilung nach freiem Speicher (llama.cpp)")
+                    rpc_notes.append("RPC: %d Helfer aktiv (%s)" % (len(up), ", ".join(up)))
+                else:
+                    rpc_notes.append("RPC: kein Helfer erreichbar, Start ohne RPC")
             use_jinja = body.get("use_jinja", True)
             router_mode = body.get("router_mode", False)
             globals()["_router_mode"] = router_mode
@@ -3017,9 +3983,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not _best_dir and models_dirs:
                     _best_dir = models_dirs[0]
                 models_dir = _best_dir
-                preset_path = os.path.join(LAUNCHER_DIR, "modelfile.ini")
+                preset_path = os.path.join(CONFIG_DIR, "modelfile.ini")
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
+            cmd += rpc_flags
             cmd += extra_flags           # am Ende: bei doppelten Flags gewinnt die eigene Angabe
             cmd = lock_down_tools(cmd)   # danach, damit die Absicherung nicht überschrieben wird
             try:
@@ -3028,7 +3995,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                         cwd=build["root"] if os.path.isdir(build["root"]) else None,
                     )
-                    server_log = deque(maxlen=200)
+                    server_log = deque(rpc_notes, maxlen=200)
                 threading.Thread(target=_drain_stderr, args=(server_process, server_log), daemon=True).start()
                 _current_model = "" if router_mode else os.path.basename(str(body.get("model", "")))
                 try:
@@ -3038,6 +4005,64 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"ok": True})
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)}, 500)
+
+        elif self.path == "/api/helper/start":
+            build = _build_for(body.get("build", ""))
+            binary = rpc_server_binary(build)
+            if not binary:
+                self.send_json({"ok": False, "error": "Der Build „%s“ hat keinen ggml-rpc-server "
+                                "(llama.cpp mit -DGGML_RPC=ON bauen)" % build["name"]})
+                return
+            try:
+                port = int(body.get("port", RPC_DEFAULT_PORT))
+                if not 1 <= port <= 65535:
+                    raise ValueError
+            except (TypeError, ValueError):
+                self.send_json({"ok": False, "error": "Ungültiger Port"}, 400)
+                return
+            iface, ip = lan_info()
+            bind = "0.0.0.0" if body.get("bind") == "all" or not ip else ip
+            cmd = [binary, "-H", bind, "-p", str(port)]
+            if body.get("cache", True):
+                cmd += ["-c"]
+            with proc_lock:
+                # Host-Betrieb beenden: als Host und Helfer zugleich teilen sich beide den Grafikspeicher
+                _stop_process(server_process)
+                _stop_process(helper_process)
+            foreign = foreign_llama_server(SERVER_PORT)
+            if foreign:
+                stop_foreign(SERVER_PORT)
+            if tcp_reachable("127.0.0.1:%d" % port, 0.5):
+                self.send_json({"ok": False, "error": "Port %d ist schon belegt" % port})
+                return
+            helper_log.clear()
+            helper_log.append("Helfer: " + build["name"])
+            if bind == "0.0.0.0":
+                helper_log.append("⚠ Offen für alle Netzwerke (0.0.0.0): RPC hat keine Anmeldung, nur im eigenen LAN nutzen.")
+            if is_wifi(iface):
+                helper_log.append("Hinweis: Verbindung über WLAN (%s), ein Kabel macht RPC deutlich schneller." % iface)
+            try:
+                with proc_lock:
+                    helper_process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                                      cwd=build["root"] if os.path.isdir(build["root"]) else None)
+            except OSError as e:
+                self.send_json({"ok": False, "error": str(e)}, 500)
+                return
+            _helper_info = {"build": build["name"], "port": port, "bind": bind,
+                            "cache": bool(body.get("cache", True)), "started": time.time(),
+                            "devices": local_devices(build)}
+            threading.Thread(target=_drain_helper, args=(helper_process,), daemon=True).start()
+            self.send_json({"ok": True, "address": "%s:%d" % (ip or bind, port)})
+
+        elif self.path == "/api/helper/stop":
+            with proc_lock:
+                _stop_process(helper_process)
+            self.send_json({"ok": True})
+
+        elif self.path == "/api/rpc/check":
+            servers = rpc_addresses(body.get("servers", []))
+            build = _build_for(body.get("build", ""))
+            self.send_json({"ok": True, "build": build["name"], "servers": rpc_check(servers, build)})
 
         elif self.path == "/api/stop":
             with proc_lock:
@@ -3076,12 +4101,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             if path not in models_dirs:
                 models_dirs.append(path)
+                if APP_MODE:
+                    save_config({"models_dir": list(models_dirs)})
             self.send_json({"ok": True, "dirs": models_dirs})
 
         elif self.path == "/api/dirs/remove":
             path = body.get("path", "")
             if path in models_dirs and len(models_dirs) > 1:
                 models_dirs.remove(path)
+                if APP_MODE:
+                    save_config({"models_dir": list(models_dirs)})
             self.send_json({"ok": True, "dirs": models_dirs})
 
         elif self.path == "/api/tts":
