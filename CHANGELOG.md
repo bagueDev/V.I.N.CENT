@@ -1,5 +1,12 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.13.2] – 2026-12-21 (Icon in der Taskleiste)
+
+### Behoben
+- **AppImage zeigt in GNOME das eigene Icon** statt eines Zahnrads (`StartupWMClass` im Menüeintrag).
+
+---
+
 ## [1.13.1] – 2026-12-21 (MCP-Proxy für lokale Server)
 
 ### Behoben

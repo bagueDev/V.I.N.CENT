@@ -1,6 +1,6 @@
 # bagueDev Community Launcher – Das Handbuch
 
-> Stand: Dezember 2026 · Version 1.13.1
+> Stand: Dezember 2026 · Version 1.13.2
 
 ---
 
@@ -419,11 +419,12 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
 | v1.11.5 | 03.12.2026 | MCP: Zeitlimit für `web_scrape` und `deep_scrape` |
 | v1.11.6 | 07.12.2026 | Launcher: Extra Flags als eigener Abschnitt |
+| v1.13.2 | 21.12.2026 | Launcher: eigenes Icon in der Taskleiste (AppImage) |
 | v1.13.1 | 21.12.2026 | Launcher: MCP Proxy erreicht wieder lokale MCP-Server |
 | v1.13.0 | 21.12.2026 | Launcher: Schalter „MoE-Cache (Turbo)“ für MoE-Modelle, Version in Fenster und Menü sichtbar |
 | v1.12.0 | 09.12.2026 | Launcher: AppImage mit Einrichtungsassistent, Rolle Host/Helfer (RPC-Verbund), CORS passend zum Build |
 
-> Stand: Dezember 2026 · Version 1.13.1
+> Stand: Dezember 2026 · Version 1.13.2
 
 ---
 
@@ -842,6 +843,7 @@ Die Einstellungen haben keine Auswirkung auf die Chat-UI – dort gelten die Def
 | v1.11.4 | 03.12.2026 | Vorlesen: ohne Denkprozess, Code, Emojis und Markdown-Zeichen |
 | v1.11.5 | 03.12.2026 | MCP: Zeitlimit für `web_scrape` und `deep_scrape` |
 | v1.11.6 | 07.12.2026 | Launcher: Extra Flags als eigener Abschnitt |
+| v1.13.2 | 21.12.2026 | Launcher: eigenes Icon in der Taskleiste (AppImage) |
 | v1.13.1 | 21.12.2026 | Launcher: MCP Proxy erreicht wieder lokale MCP-Server |
 | v1.13.0 | 21.12.2026 | Launcher: Schalter „MoE-Cache (Turbo)“ für MoE-Modelle, Version in Fenster und Menü sichtbar |
 | v1.12.0 | 09.12.2026 | Launcher: AppImage mit Einrichtungsassistent, Rolle Host/Helfer (RPC-Verbund), CORS passend zum Build |

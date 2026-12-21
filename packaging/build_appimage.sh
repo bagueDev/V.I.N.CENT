@@ -64,6 +64,7 @@ Exec=AppRun
 Icon=vincent
 Categories=Development;Utility;
 Terminal=false
+StartupWMClass=vincent_app.py
 EOF
 
 # Kein LD_LIBRARY_PATH: es würde sich auf den gestarteten llama-server vererben

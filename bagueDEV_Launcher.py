@@ -65,7 +65,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.13.1"
+VERSION = "1.13.2"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
@@ -943,7 +943,7 @@ def install_menu_entry():
         quoted = quoted.replace(char, "\\" + char)
     with open(os.path.join(share, "applications", "vincent.desktop"), "w", encoding="utf-8") as f:
         f.write("[Desktop Entry]\nType=Application\nName=V.I.N.CENT %s\nComment=Lokaler KI-Launcher für llama.cpp\n"
-                'Exec="%s"\nIcon=%s\nCategories=Development;Utility;\nTerminal=false\n'
+                'Exec="%s"\nIcon=%s\nCategories=Development;Utility;\nTerminal=false\nStartupWMClass=vincent_app.py\n'
                 % (VERSION, quoted.replace("%", "%%"), icon))
 
 
