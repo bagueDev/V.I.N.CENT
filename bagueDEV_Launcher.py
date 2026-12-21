@@ -65,7 +65,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.13.0"
+VERSION = "1.13.1"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
@@ -293,20 +293,24 @@ _FIT_HOST_RE = re.compile(
 # ── MoE-Cache (Turbo): Experten im RAM, die meistgenutzten im Grafikspeicher ──
 TURBO_N_CPU_MOE, TURBO_BATCH, TURBO_UBATCH = 99, 2048, 1024
 TURBO_MIN_MB, TURBO_MAX_MB = 1024, 32768
-_turbo_cache = {}
+_help_cache = {}
 
 
-def moe_cache_supported(build):
-    """Kennt der llama-server dieses Builds --moe-cache-mib?"""
+def build_supports(build, flag):
+    """Kennt der llama-server dieses Builds den Schalter (laut --help)?"""
     server = build["server"]
     try:
         key = (server, os.stat(server).st_mtime)
-        if key not in _turbo_cache:
+        if key not in _help_cache:
             r = subprocess.run([server, "--help"], capture_output=True, text=True, errors="replace", timeout=30)
-            _turbo_cache[key] = "--moe-cache-mib" in r.stdout + r.stderr
+            _help_cache[key] = r.stdout + r.stderr
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return _turbo_cache[key]
+    return flag in _help_cache[key]
+
+
+def moe_cache_supported(build):
+    return build_supports(build, "--moe-cache-mib")
 
 
 def turbo_request(body, build):
@@ -2293,7 +2297,7 @@ function updatePreview() {
   const ubatch = document.getElementById('ubatchSize').value;
   const mt = document.getElementById('maxTokens').value;
   const fa = document.getElementById('flashAttn').checked ? ' --flash-attn 1' : '';
-  const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy --host 127.0.0.1 --cors-origins (nur lokal, passend zum Build)' : '';
+  const mcp = document.getElementById('mcpProxy').checked ? ' --webui-mcp-proxy (lokale Adressen erlaubt, falls der Build das kennt) --host 127.0.0.1 --cors-origins (nur lokal, passend zum Build)' : '';
   const reasoning = ' --reasoning-format ' + document.getElementById('reasoning').value;
   const ct = document.querySelector('input[name="chatTemplate"]:checked');
   const ctFlag = ct && ct.value === 'qwen' ? ' --chat-template-file qwen_fixed.jinja' : ct && ct.value === 'gemma' ? ' --chat-template-file gemma_fixed.jinja' : ct && ct.value === 'gptoss' ? ' --chat-template-file gptoss_fixed.jinja' : '';
@@ -3977,6 +3981,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ubatch_size = body.get("ubatch_size", 64)
             mcp_proxy = body.get("mcp_proxy", False)
             mcp_flag = ["--webui-mcp-proxy"] if mcp_proxy else []
+            # Neuere Builds sperren lokale Adressen im Proxy; der MCP-Server läuft aber lokal.
+            # Vertretbar, weil lock_down_tools den Server dann nur auf 127.0.0.1 lauschen lässt.
+            if mcp_proxy and build_supports(build, "--ui-mcp-proxy-allow-private-urls"):
+                mcp_flag.append("--ui-mcp-proxy-allow-private-urls")
             spec_type = body.get("spec_type", "none")
             spec_flag = []
             if spec_type and spec_type != "none":

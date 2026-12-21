@@ -1,5 +1,12 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.13.1] – 2026-12-21 (MCP-Proxy für lokale Server)
+
+### Behoben
+- **„MCP Proxy“ erreicht wieder lokale MCP-Server.** Neuere llama.cpp-Builds (getestet mit b13043) lehnen im Proxy lokale Adressen ab („host is not a public address“). Der Launcher setzt jetzt `--ui-mcp-proxy-allow-private-urls`, wenn der Build das Flag kennt. Der Server lauscht dabei weiterhin nur auf `127.0.0.1`. Der Proxy kann damit auch Adressen im eigenen Netz erreichen.
+
+---
+
 ## [1.13.0] – 2026-12-21 (MoE-Cache Turbo)
 
 ### Neu
