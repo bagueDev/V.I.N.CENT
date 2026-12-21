@@ -72,6 +72,10 @@ Alle Rechner brauchen denselben llama.cpp-Build. RPC hat weder Passwort noch Ver
 
 ---
 
+## MoE-Cache (Turbo)
+
+Schalter im Abschnitt „Speculative · MoE · Router“ für MoE-Modelle: Die Experten liegen im RAM, die meistgenutzten im Grafikspeicher (`--moe-cache-mib`, Größe wahlweise automatisch). Gemessen mit Qwen4-35B-A3B auf einer RTX 3060 12 GB: Generierung 42–56 → 68–88 t/s. Einzelheiten und Vorbehalte stehen im `CHANGELOG.md`.
+
 ## Lokal & Datenschutz / Local & Privacy
 
 **DE** — **Was auf deinem Rechner bleibt:** Sprachmodell (llama.cpp), Chat, Launcher, MCP-Server sowie Gedächtnis und Projekt-RAG (ChromaDB mit lokalem Embedding-Modell). Kein Konto, keine Cloud-KI, kein Abo.
@@ -142,6 +146,7 @@ Vollständige Liste → [V.I.N.C.E.N.T. MCP Server.md](<V.I.N.C.E.N.T. MCP Serve
 | **Jinja Templates** | `--jinja` only, no chat-template file juggling |
 | **Qwen/Gemma CLI Fix** | `qwen_fixed.jinja` + `gemma_fixed.jinja` für Claude Code CLI-Kompatibilität |
 | **Sampling-Presets** | Chat/Creative/Code-Presets + Custom-Modus |
+| **MoE-Cache (Turbo)** | Ein Schalter für schnellere MoE-Modelle, Cache-Größe nach freiem Grafikspeicher |
 | **RPC-Verbund** | Rolle Host/Helfer: Modell über mehrere Rechner verteilen, Helfer prüfen, eigene GPU zuerst |
 | **AppImage** | eigenes Fenster mit Einrichtungsassistent (Linux x86_64) |
 | **Extra Flags** | beliebige weitere `llama-server`-Flags, bei jedem Preset |

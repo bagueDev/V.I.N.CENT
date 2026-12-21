@@ -65,7 +65,7 @@ def _load_config():
 
 _cfg = _load_config()
 LLAMA_CPP_DIR = _cfg["llama_cpp_dir"]
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 LLAMA_SERVER = _cfg["llama_server"]
 _raw_models = _cfg["models_dir"]
 DEFAULT_MODELS = _raw_models if isinstance(_raw_models, list) else [_raw_models]
@@ -290,6 +290,61 @@ _FIT_HOST_RE = re.compile(
     r"\s*(?P<compute>-?\d+)")
 
 
+# ── MoE-Cache (Turbo): Experten im RAM, die meistgenutzten im Grafikspeicher ──
+TURBO_N_CPU_MOE, TURBO_BATCH, TURBO_UBATCH = 99, 2048, 1024
+TURBO_MIN_MB, TURBO_MAX_MB = 1024, 32768
+_turbo_cache = {}
+
+
+def moe_cache_supported(build):
+    """Kennt der llama-server dieses Builds --moe-cache-mib?"""
+    server = build["server"]
+    try:
+        key = (server, os.stat(server).st_mtime)
+        if key not in _turbo_cache:
+            r = subprocess.run([server, "--help"], capture_output=True, text=True, errors="replace", timeout=30)
+            _turbo_cache[key] = "--moe-cache-mib" in r.stdout + r.stderr
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return _turbo_cache[key]
+
+
+def turbo_request(body, build):
+    """(Größe oder "auto", "") wenn der Turbo gelten soll, sonst (None, Grund). Grund "" = ausgeschaltet."""
+    if not body.get("moe_turbo"):
+        return None, ""
+    if body.get("router_mode"):
+        return None, "im Router-Modus ohne Wirkung"
+    if rpc_addresses(body.get("rpc_servers", [])):
+        return None, "mit RPC-Helfern ohne Wirkung"
+    if not model_info(str(body.get("model", ""))).get("experts"):
+        return None, "das Modell ist kein MoE-Modell"
+    if not moe_cache_supported(build):
+        return None, "dieser Build kennt --moe-cache-mib nicht"
+    size = str(body.get("moe_cache", "auto"))
+    if size.isdigit():
+        return max(TURBO_MIN_MB, min(TURBO_MAX_MB, int(size))), ""
+    return "auto", ""
+
+
+def turbo_auto_mb(p, own_mb=0):
+    """Größter Cache, der neben dem Modell noch FIT_MARGIN_MB frei lässt (512er-Schritte), sonst 0."""
+    table, _, draft_mb = _fit_run(dict(p, cache_mib=0))
+    if table is None or not table["devices"]:
+        return 0
+    devs = table["devices"]
+    free = min(sum(d["total"] for d in devs), sum(d["free"] for d in devs) + own_mb)
+    spare = free - sum(d["self"] for d in devs) - draft_mb - FIT_MARGIN_MB
+    size = min(TURBO_MAX_MB, spare // 512 * 512)
+    return size if size >= TURBO_MIN_MB else 0
+
+
+def turbo_flags(mib):
+    """Die am 21.12.2026 mit Qwen4 gemessene Kombination (CPU-MoE und Batch setzt der Aufrufer)."""
+    return ["--moe-cache-mib", str(mib), "--fit", "off", "--lazy-mode", "on", "--load-mode", "mmap",
+            "-ot", "per_layer_token_embd=CPU"]
+
+
 def _fit_params(body):
     """Prüft die Angaben aus der Oberfläche. ValueError bei Unsinn."""
     model = str(body.get("model", ""))
@@ -304,6 +359,10 @@ def _fit_params(body):
              "rpc": rpc_addresses(body.get("rpc_servers", [])), "dist": body.get("rpc_dist", "gpu")}
     except (TypeError, ValueError):
         raise ValueError("Ungültige Zahl in den Einstellungen")
+    size, p["turbo_note"] = turbo_request(body, p["build"])
+    p["turbo"], p["cache_mib"] = size, size if isinstance(size, int) else 0
+    if size:
+        p.update(n_cpu_moe=TURBO_N_CPU_MOE, batch=TURBO_BATCH, ubatch=TURBO_UBATCH)
     p["devs"] = (local_devices(p["build"]) + ["RPC%d" % i for i in range(len(p["rpc"]))]) if p["rpc"] else []
     for key in ("cache_type_k", "cache_type_v"):
         v = body.get(key, "q4_0")
@@ -318,6 +377,8 @@ def _fit_params(body):
 def _fit_command(binary, p, split=None):
     cmd = [binary, "-m", p["model"], "-c", str(p["ctx"]), "-ctk", p["cache_type_k"],
            "-ctv", p["cache_type_v"], "-fa", p["flash"], "-b", str(p["batch"]), "-ub", str(p["ubatch"])]
+    if p.get("cache_mib"):
+        cmd += ["--moe-cache-mib", str(p["cache_mib"])]
     if p.get("rpc"):
         cmd += ["--rpc", ",".join(p["rpc"]), "-dev", ",".join(p["devs"])]   # --rpc vor -dev, sonst fehlt RPC0
         if split:
@@ -412,22 +473,24 @@ def _meminfo_mb(path, key):
 def fit_check(p):
     """Passt das Modell in VRAM und RAM? status: ok / warn / fail / unknown."""
     with _fit_lock:
-        table, error, draft_mb = _fit_run(p)
-        if table is None:
-            return {"status": "unknown", "error": error}
         proc, running = server_process, _running_fit
         own = proc is not None and proc.poll() is None
         notes, status, vram, own_vram = [], "ok", None, 0
+        # Der eigene Server wird beim Start beendet: seinen geschätzten Bedarf wieder gutschreiben
+        if own and running:
+            old, _, old_draft = _fit_run(running)
+            if old:
+                own_vram = sum(d["self"] for d in old["devices"]) + old_draft
+        if p.get("turbo") == "auto":
+            p = dict(p, cache_mib=turbo_auto_mb(p, own_vram))
+        table, error, draft_mb = _fit_run(p)
+        if table is None:
+            return {"status": "unknown", "error": error}
         devices = table["devices"]
         if devices:
             total = sum(d["total"] for d in devices)
             free = sum(d["free"] for d in devices)
-            # Der eigene Server wird beim Start beendet: seinen geschätzten Bedarf wieder gutschreiben
-            if own and running:
-                old, _, old_draft = _fit_run(running)
-                if old:
-                    own_vram = sum(d["self"] for d in old["devices"]) + old_draft
-                    free = min(total, free + own_vram)
+            free = min(total, free + own_vram)
             if (own and not own_vram) or (not own and foreign_llama_server(SERVER_PORT)):
                 notes.append("Ein laufender llama-server belegt Speicher, der hier als belegt zählt")
             need = sum(d["self"] for d in devices) + draft_mb
@@ -450,14 +513,23 @@ def fit_check(p):
             need_ram = table["host"]["self"] + (0 if devices else draft_mb)
             ram = {"need_mb": need_ram, "free_mb": available,
                    "total_mb": _meminfo_mb("/proc/meminfo", "MemTotal")}
-            if need_ram > available:
+            if p.get("cache_mib") and available < need_ram <= (ram["total_mb"] or 0):
+                # Turbo lädt per mmap: die Experten bleiben Teil der Datei, der Kernel kann sie freigeben
+                status = "warn" if status == "ok" else status
+                notes.append("RAM knapp: Experten werden teils von der Platte nachgeladen")
+            elif need_ram > available:
                 status = "fail"
                 notes.append("Mehr als im Arbeitsspeicher verfügbar ist")
             elif need_ram > available - FIT_RAM_RESERVE_MB:
                 status = "warn" if status == "ok" else status
                 notes.append("Wenig Arbeitsspeicher übrig")
+        if p.get("turbo"):
+            notes.append("MoE-Cache %d MiB" % p["cache_mib"] if p["cache_mib"]
+                         else "MoE-Cache: zu wenig Grafikspeicher, Start ohne Turbo")
+        elif p.get("turbo_note"):
+            notes.append("MoE-Cache: " + p["turbo_note"])
         res = {"status": status, "vram": vram, "ram": ram, "notes": notes, "suggestion": None}
-        if vram and vram["need_mb"] + FIT_MARGIN_MB > vram["free_mb"] and not own:
+        if vram and vram["need_mb"] + FIT_MARGIN_MB > vram["free_mb"] and not own and not p.get("turbo"):
             # llama.cpp selbst verteilen lassen: ohne -ngl, Reserve inklusive Draft-Modell
             binary = os.path.join(os.path.dirname(os.path.realpath(p["build"]["server"])), "llama-fit-params")
             try:
@@ -866,9 +938,9 @@ def install_menu_entry():
     for char in ("\\", '"', "`", "$"):                     # Quoting laut Desktop-Entry-Spezifikation
         quoted = quoted.replace(char, "\\" + char)
     with open(os.path.join(share, "applications", "vincent.desktop"), "w", encoding="utf-8") as f:
-        f.write("[Desktop Entry]\nType=Application\nName=V.I.N.CENT\nComment=Lokaler KI-Launcher für llama.cpp\n"
+        f.write("[Desktop Entry]\nType=Application\nName=V.I.N.CENT %s\nComment=Lokaler KI-Launcher für llama.cpp\n"
                 'Exec="%s"\nIcon=%s\nCategories=Development;Utility;\nTerminal=false\n'
-                % (quoted.replace("%", "%%"), icon))
+                % (VERSION, quoted.replace("%", "%%"), icon))
 
 
 def _download_file(url, digest, target):
@@ -1137,7 +1209,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 <html lang="de">
 <head>
 <meta charset="UTF-8">
-<title>bagueDev Community Launcher</title>
+<title>bagueDev Community Launcher v__VERSION__</title>
 <link rel="icon" type="image/png" href="data:image/png;base64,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">
 
 <style>
@@ -1357,7 +1429,7 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
 <div style="display:flex;align-items:flex-start;gap:16px;width:100%;max-width:640px;">
   <div style="flex:1;">
     <h1>bagueDev Community Launcher</h1>
-    <div class="sub">llama.cpp · Vulkan · Nvidia CUDA · 🐧 Linux Edition</div>
+    <div class="sub">llama.cpp · Vulkan · Nvidia CUDA · 🐧 Linux Edition · v__VERSION__</div>
   </div>
   <button class="btn-about" id="btnSetup" onclick="window.location.href='/setup'" title="Einrichtung" style="display:none;">⚙</button>
   <button class="btn-about" onclick="showAbout()" title="About">ℹ</button>
@@ -1574,6 +1646,19 @@ HTML_LAUNCHER = r"""<!DOCTYPE html>
       <input type="checkbox" id="cpuMoe" checked style="width:16px;height:16px;cursor:pointer;">
       <span style="font-size:0.7rem;color:var(--muted);">CPU-MoE</span>
       <input class="opt-input" id="nCpuMoe" value="15" type="number" min="0" max="128" style="width:50px;padding:4px 6px;">
+    </div>
+    <div class="opt-group" id="turboGroup" style="display:none;flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;"
+         title="Setzt beim Start CPU-MoE 99, Batch 2048, Ubatch 1024 und --moe-cache-mib. Die Felder bleiben unverändert. Mit RPC-Helfern oder im Router-Modus ohne Wirkung.">
+      <input type="checkbox" id="moeTurbo" style="width:16px;height:16px;cursor:pointer;">
+      <span style="font-size:0.7rem;color:var(--muted);">MoE-Cache (Turbo)</span>
+      <select class="opt-input" id="moeCache" style="width:110px;padding:4px 6px;">
+        <option value="auto">Auto</option>
+        <option value="2048">2048 MiB</option>
+        <option value="4096">4096 MiB</option>
+        <option value="6144">6144 MiB</option>
+        <option value="8192">8192 MiB</option>
+      </select>
+      <span style="font-size:0.65rem;color:var(--muted);">schneller bei MoE-Modellen, wird je Modell gemerkt</span>
     </div>
     <div class="opt-group" style="flex-direction:row;align-items:center;gap:8px;padding-top:14px;grid-column:1/-1;flex-wrap:wrap;">
       <input type="checkbox" id="routerMode" style="width:16px;height:16px;cursor:pointer;">
@@ -1880,7 +1965,8 @@ function updateSummaries() {
     (c('mcpProxy') ? ' · MCP' : ''));
   const spec = [];
   if (v('specType') !== 'none') spec.push(v('specType') + ' (' + v('specDraftNMax') + ')');
-  if (c('cpuMoe')) spec.push('CPU-MoE ' + v('nCpuMoe'));
+  if (turboOn()) spec.push('MoE-Cache Turbo');
+  else if (c('cpuMoe')) spec.push('CPU-MoE ' + v('nCpuMoe'));
   if (c('routerMode')) spec.push('Router');
   setSum('sumSpec', spec.length ? spec.join(' · ') : 'aus');
   setSum('sumSampling', opt('samplingPreset'));
@@ -1989,10 +2075,12 @@ async function loadModelInfo(m) {
   const sHint = document.getElementById('samplingHint');
   const defOpt = document.getElementById('samplingDefaultOpt');
   ctHint.textContent = ''; sHint.textContent = '';
+  showTurbo(m.path, false);
   defOpt.textContent = 'Default (llama.cpp-Standard)';
   try {
-    const d = await postJson('/api/model-info', {path: m.path});
+    const d = await postJson('/api/model-info', {path: m.path, build: document.getElementById('buildSel').value});
     if (!d.ok || selectedModel !== m) return;
+    showTurbo(m.path, d.moe_cache);
     const radio = document.querySelector('input[name="chatTemplate"][value="' + d.template + '"]');
     if (radio) radio.checked = true;
     const k = document.getElementById('cacheTypeK'), v = document.getElementById('cacheTypeV');
@@ -2019,6 +2107,34 @@ async function loadModelInfo(m) {
     scheduleFitCheck(100);
   } catch {}
 }
+
+// ── MoE-Cache (Turbo): Schalter nur bei MoE-Modell und passendem Build, je Modell gemerkt ──
+let turboShown = false;
+function turboOn() { return turboShown && document.getElementById('moeTurbo').checked; }
+function showTurbo(path, available) {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('turbo:' + path)) || {}; } catch {}
+  turboShown = !!available;
+  document.getElementById('turboGroup').style.display = turboShown ? 'flex' : 'none';
+  document.getElementById('moeTurbo').checked = !!saved.on;
+  document.getElementById('moeCache').value = saved.size || 'auto';
+}
+async function refreshTurbo() {
+  const m = selectedModel;
+  if (!m) return;
+  try {
+    const d = await postJson('/api/model-info', {path: m.path, build: document.getElementById('buildSel').value});
+    if (selectedModel === m) { showTurbo(m.path, d.moe_cache); updatePreview(); scheduleFitCheck(); }
+  } catch {}
+}
+['moeTurbo','moeCache'].forEach(id => document.getElementById(id).addEventListener('change', () => {
+  if (selectedModel) {
+    const data = {on: document.getElementById('moeTurbo').checked, size: document.getElementById('moeCache').value};
+    try { localStorage.setItem('turbo:' + selectedModel.path, JSON.stringify(data)); } catch {}
+  }
+  updatePreview(); updateSummaries(); scheduleFitCheck(100);
+}));
+document.getElementById('buildSel').addEventListener('change', refreshTurbo);
 
 // ── Speicher-Prognose (llama-fit-params) ─────────────────────
 let fitTimer = null, fitSeq = 0;
@@ -2048,6 +2164,7 @@ function fitSettings() {
     cpu_moe: on('cpuMoe'), n_cpu_moe: parseInt(v('nCpuMoe')),
     spec_type: v('specType'), model_draft: v('modelDraft').trim(),
     rpc_servers: rpcList(), rpc_dist: v('rpcDist'),
+    moe_turbo: turboOn(), moe_cache: v('moeCache'),
   };
 }
 
@@ -2218,6 +2335,13 @@ function updatePreview() {
   const rpcs = rpcList();
   if (rpcs.length) cmdStr += ' --rpc ' + rpcs.join(',') + ' --device ‹lokale GPU›,' + rpcs.map((_, i) => 'RPC' + i).join(',') +
     (document.getElementById('rpcDist').value === 'gpu' ? ' --tensor-split ‹eigene GPU zuerst, wird beim Start berechnet›' : '');
+  if (turboOn() && !routerMode && !rpcs.length) {
+    const size = document.getElementById('moeCache').value;
+    cmdStr = cmdStr.replace(/ --batch-size \S+ --ubatch-size \S+/, ' --batch-size 2048 --ubatch-size 1024')
+      .replace(/ --n-cpu-moe \S+/, '');
+    cmdStr += ' --n-cpu-moe 99 --moe-cache-mib ' + (size === 'auto' ? '‹Auto›' : size) +
+      ' --fit off --lazy-mode on --load-mode mmap -ot per_layer_token_embd=CPU';
+  }
   const extra = document.getElementById('extraFlags').value.trim();
   if (extra) cmdStr += ' ' + extra.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   document.getElementById('cmdPreview').innerHTML = cmdStr;
@@ -2341,6 +2465,7 @@ async function startServer() {
     sampling_top_p: parseFloat(document.getElementById('samplingTopP').value),
     extra_flags: document.getElementById('extraFlags').value.trim(),
     rpc_servers: rpcList(), rpc_dist: document.getElementById('rpcDist').value,
+    moe_turbo: turboOn(), moe_cache: document.getElementById('moeCache').value,
   };
   try {
     let d = await postJson('/api/start', body);
@@ -3589,7 +3714,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
         elif path == "/":
-            body = app_page(HTML_LAUNCHER).encode()
+            body = app_page(HTML_LAUNCHER.replace("__VERSION__", VERSION)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", len(body))
@@ -3826,6 +3951,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "Der laufende llama-server ließ sich nicht beenden"})
                 return
             SERVER_PORT = port
+            turbo_cmd, turbo_notes = [], []
+            size, reason = turbo_request(body, build)
+            if size == "auto":
+                try:
+                    with _fit_lock:
+                        size = turbo_auto_mb(_fit_params(body))
+                except ValueError:
+                    size = 0
+                reason = "" if size else "zu wenig freier Grafikspeicher"
+            if size:
+                body = dict(body, cpu_moe=True, n_cpu_moe=TURBO_N_CPU_MOE, batch_size=TURBO_BATCH,
+                            ubatch_size=TURBO_UBATCH, moe_cache=str(size))
+                turbo_cmd = turbo_flags(size)
+                turbo_notes = ["MoE-Cache (Turbo) aktiv: %d MiB, CPU-MoE %d, Batch %d/%d"
+                               % (size, TURBO_N_CPU_MOE, TURBO_BATCH, TURBO_UBATCH)]
+            else:
+                body = dict(body, moe_turbo=False)
+                if reason:
+                    turbo_notes = ["MoE-Cache: %s, Start ohne Turbo" % reason]
             cache_type_k = body.get("cache_type_k", "q4_0")
             cache_type_v = body.get("cache_type_v", "q4_0")
             flash_attn = body.get("flash_attn", True)
@@ -3854,7 +3998,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except:
                     n_cpu_moe = 15
                 moe_flag += ["--n-cpu-moe", str(n_cpu_moe)]
-            rpc_flags, rpc_notes = [], []
+            rpc_flags, rpc_notes = [], list(turbo_notes)
             rpc_list = rpc_addresses(body.get("rpc_servers", []))
             if rpc_list:
                 up = [a for a in rpc_list if tcp_reachable(a)]
@@ -3987,6 +4131,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _generate_modelfile_ini(preset_path, models_dir, body)
                 cmd += ["--models-preset", preset_path]
             cmd += rpc_flags
+            cmd += turbo_cmd
             cmd += extra_flags           # am Ende: bei doppelten Flags gewinnt die eigene Angabe
             cmd = lock_down_tools(cmd)   # danach, damit die Absicherung nicht überschrieben wird
             try:
@@ -4076,7 +4221,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         elif self.path == "/api/model-info":
             path = str(body.get("path", ""))
-            self.send_json(model_info(path) if path.lower().endswith(".gguf") else {"ok": False})
+            info = model_info(path) if path.lower().endswith(".gguf") else {"ok": False}
+            if info.get("experts"):
+                info["moe_cache"] = moe_cache_supported(_build_for(body.get("build", "")))
+            self.send_json(info)
 
         elif self.path == "/api/fit-check":
             try:

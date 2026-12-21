@@ -65,7 +65,7 @@ def main():
 
     httpd, url = start_http()
     webview.settings["ALLOW_DOWNLOADS"] = True          # Chat-Export und WAV
-    window = webview.create_window("V.I.N.CENT by bagueDev", url, width=1100, height=900,
+    window = webview.create_window("V.I.N.CENT by bagueDev · v%s" % launcher.VERSION, url, width=1100, height=900,
                                    min_size=(720, 560), background_color="#0c0c0e", text_select=True)
     # Beenden über Strg+C oder Abmelden soll denselben Weg gehen wie das Schließen
     for number in (signal.SIGINT, signal.SIGTERM):

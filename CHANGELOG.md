@@ -1,5 +1,21 @@
 # Changelog – V.I.N.C.E.N.T.
 
+## [1.13.0] – 2026-12-21 (MoE-Cache Turbo)
+
+### Neu
+- **Schalter „MoE-Cache (Turbo)“** im Abschnitt „Speculative · MoE · Router“, für MoE-Modelle mit einem Build, der `--moe-cache-mib` kennt (getestet mit b13043). Er ist standardmäßig aus und wird je Modell gemerkt. Beim Start setzt er CPU-MoE 99, Batch 2048, Ubatch 1024, `--moe-cache-mib`, `--fit off`, `--lazy-mode on`, `--load-mode mmap` und `-ot per_layer_token_embd=CPU`. Die eingestellten Felder bleiben unverändert, eigene Extra Flags haben Vorrang.
+- **Cache-Größe „Auto“:** freier Grafikspeicher minus Bedarf minus 1 GB Reserve. Feste Größen sind ebenfalls wählbar.
+- **Version sichtbar** im Fenstertitel der App, oben im Launcher und im Menüeintrag.
+
+### Geändert
+- Die Speicher-Prognose rechnet den MoE-Cache mit. Wenig freier RAM gilt mit Turbo als Warnung statt als Fehler, weil die Experten per `mmap` aus der Datei gelesen werden.
+
+### Hinweise
+- Gemessen mit Qwen4-35B-A3B (UD-IQ2_XS, MTP) auf einer RTX 3060 12 GB: Generierung 42–56 → 68–88 t/s, Prompt Processing bei 8k Token 472 → 1180 t/s, bei 64k Token 465 → 1092 t/s. Jeder Prompt lief dreimal, das begünstigt den Cache. Die Ausgabequalität wurde nicht gemessen.
+- Mit RPC-Helfern und im Router-Modus hat der Schalter keine Wirkung.
+
+---
+
 ## [1.12.0] – 2026-12-09 (App und RPC-Verbund)
 
 ### Neu
